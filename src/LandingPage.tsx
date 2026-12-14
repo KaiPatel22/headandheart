@@ -80,10 +80,15 @@ function renderDemoRating(entry: DemoEntry, system: RatingSystem) {
     return <span className="card-rating" style={{ color: "var(--color-accent)" }}>{avg}</span>;
   }
   if (system === "stars_5" && entry.stars != null) {
+    const full = Math.floor(entry.stars);
+    const hasHalf = entry.stars - full >= 0.25 && entry.stars - full < 0.75;
+    const adjustedFull = entry.stars - full >= 0.75 ? full + 1 : full;
+    const empty = Math.max(0, 5 - adjustedFull - (hasHalf ? 1 : 0));
     return (
-      <span className="card-rating card-rating-stars" style={{ color: "var(--color-peach)" }}>
-        {"★".repeat(entry.stars)}
-        <span className="opacity-30">{"★".repeat(5 - entry.stars)}</span>
+      <span className="card-rating card-rating-stars" style={{ color: "var(--color-peach)" }} title={`${entry.stars} / 5`}>
+        {"★".repeat(adjustedFull)}
+        {hasHalf && <span className="star-half">★</span>}
+        <span className="opacity-30">{"★".repeat(empty)}</span>
       </span>
     );
   }

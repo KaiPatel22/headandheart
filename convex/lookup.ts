@@ -66,7 +66,7 @@ export const searchMedia = action({
               results.push({
                 title: r.title,
                 year: r.release_date ? r.release_date.slice(0, 4) : undefined,
-                poster: r.poster_path ? `https://image.tmdb.org/t/p/w92${r.poster_path}` : undefined,
+                poster: r.poster_path ? `https://image.tmdb.org/t/p/w300${r.poster_path}` : undefined,
                 tmdbId: typeof r.id === "number" ? r.id : undefined,
                 type: "movie",
               });
@@ -89,7 +89,7 @@ export const searchMedia = action({
               results.push({
                 title: r.name,
                 year: r.first_air_date ? r.first_air_date.slice(0, 4) : undefined,
-                poster: r.poster_path ? `https://image.tmdb.org/t/p/w92${r.poster_path}` : undefined,
+                poster: r.poster_path ? `https://image.tmdb.org/t/p/w300${r.poster_path}` : undefined,
                 tmdbId: typeof r.id === "number" ? r.id : undefined,
                 type: "tvshow",
               });
@@ -112,7 +112,7 @@ export const searchMedia = action({
               results.push({
                 title: doc.title,
                 year: doc.first_publish_year?.toString(),
-                poster: doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-S.jpg` : undefined,
+                poster: doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg` : undefined,
                 creator: Array.isArray(doc.author_name) && doc.author_name[0] ? String(doc.author_name[0]) : undefined,
                 type: "book",
               });
@@ -125,15 +125,24 @@ export const searchMedia = action({
       try {
         const gameQuery = encodeURIComponent(`${args.query.trim()} ${args.type === "videogame" ? "video game" : "board game"}`);
         const res = await fetchWithRetry(
-          `${WIKI_BASE}?action=query&list=search&srsearch=${gameQuery}&format=json&origin=*&srlimit=8`
+          `${WIKI_BASE}?action=query&generator=search&gsrsearch=${gameQuery}&gsrlimit=8&prop=pageimages&pithumbsize=300&piprop=thumbnail&pilimit=8&pilicense=any&format=json&origin=*`
         );
         if (!res.ok) {
           console.error(`Wikipedia search failed: ${res.status} ${res.statusText}`);
         } else {
           const data = await res.json();
-          if (data.query?.search) {
-            for (const r of data.query.search) {
-              results.push({ title: r.title, type: args.type });
+          const rawPages = data.query?.pages as
+            | Record<string, { title?: string; index?: number; thumbnail?: { source?: string } }>
+            | undefined;
+          const pages = rawPages ? Object.values(rawPages) : [];
+          pages.sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+          for (const page of pages) {
+            if (page.title) {
+              results.push({
+                title: page.title,
+                poster: page.thumbnail?.source,
+                type: args.type,
+              });
             }
           }
         }

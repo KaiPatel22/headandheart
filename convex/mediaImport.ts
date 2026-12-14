@@ -30,6 +30,7 @@ const importedRowValidator = v.union(
     heartRating: v.optional(v.number()),
     rating: v.optional(v.number()),
     ratingSystem: v.optional(ratingSystemValidator),
+    isFavorite: v.optional(v.boolean()),
   }),
   v.object({
     status: v.literal("wishlist"),
@@ -93,6 +94,7 @@ export const importMediaRows = mutation({
           creator: row.creator,
           notes: row.notes,
           posterUrl: row.posterUrl,
+          isFavorite: row.isFavorite === true ? true : undefined,
         });
       } else if (row.status === "wishlist") {
         await ctx.db.insert("wishlistItems", {

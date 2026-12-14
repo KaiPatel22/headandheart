@@ -4,8 +4,69 @@ export type MediaType = "movie" | "book" | "tvshow" | "videogame" | "boardgame";
 
 export type RatingSystem = "head_heart" | "stars_5" | "score_10" | "thumbs" | "none";
 
+export type ColorThemeId =
+  | "rose"
+  | "ocean"
+  | "forest"
+  | "lavender"
+  | "amber"
+  | "coral"
+  | "teal"
+  | "crimson"
+  | "indigo"
+  | "mono";
+
+export const COLOR_THEMES: { id: ColorThemeId; label: string; swatch: string }[] = [
+  { id: "rose", label: "Blush Rose", swatch: "#f8a4c9" },
+  { id: "ocean", label: "Ocean Blue", swatch: "#7eb8f7" },
+  { id: "forest", label: "Sage Forest", swatch: "#98d89e" },
+  { id: "lavender", label: "Soft Lavender", swatch: "#c4b5e0" },
+  { id: "amber", label: "Warm Amber", swatch: "#f2c57c" },
+  { id: "coral", label: "Terracotta", swatch: "#f39c86" },
+  { id: "teal", label: "Seafoam Teal", swatch: "#7dd4c8" },
+  { id: "crimson", label: "Crimson", swatch: "#f08a99" },
+  { id: "indigo", label: "Indigo", swatch: "#96a7f5" },
+  { id: "mono", label: "Ink & Paper", swatch: "#d4ccc4" },
+];
+
+export type ProfileShowcaseMode = "all" | "each" | MediaType;
+
+export const PROFILE_SHOWCASE_OPTIONS: {
+  value: ProfileShowcaseMode;
+  label: string;
+  heading: string;
+}[] = [
+  { value: "all", label: "Top 5 Overall", heading: "Top 5 Favourites" },
+  { value: "each", label: "Top 1 of Each Media", heading: "Top 1 of Each Media" },
+  { value: "movie", label: "Top 5 Movies", heading: "Top 5 Movies" },
+  { value: "book", label: "Top 5 Books", heading: "Top 5 Books" },
+  { value: "tvshow", label: "Top 5 TV Shows", heading: "Top 5 TV Shows" },
+  { value: "videogame", label: "Top 5 Video Games", heading: "Top 5 Video Games" },
+  { value: "boardgame", label: "Top 5 Board Games", heading: "Top 5 Board Games" },
+];
+
+export interface ProfileVisibility {
+  showTopMovies: boolean;
+  showJournalStats: boolean;
+  showContributionGraph: boolean;
+  showHeatmapAndScatter: boolean;
+}
+
+export const DEFAULT_PROFILE_VISIBILITY: ProfileVisibility = {
+  showTopMovies: true,
+  showJournalStats: true,
+  showContributionGraph: true,
+  showHeatmapAndScatter: true,
+};
+
 export interface UserSettings {
   ratingSystem: RatingSystem;
+  colorTheme?: string;
+  displayName?: string;
+  bio?: string;
+  avatarUrl?: string;
+  profileShowcase?: ProfileShowcaseMode;
+  profileVisibility?: ProfileVisibility;
 }
 
 export interface MediaEntry {
@@ -22,6 +83,7 @@ export interface MediaEntry {
   creator?: string;
   notes?: string;
   posterUrl?: string;
+  isFavorite?: boolean;
 }
 
 export interface WishlistItem {
@@ -97,4 +159,251 @@ export function getNormalizedScore(entry: MediaEntry, headWeight = 50): number |
     return (entry.headRating * headWeight + entry.heartRating * (100 - headWeight)) / 100;
   }
   return null;
+}
+
+export type HeadHeartEntry = MediaEntry & { headRating: number; heartRating: number };
+
+export function isHeadHeartEntry(e: MediaEntry): e is HeadHeartEntry {
+  return e.headRating != null && e.heartRating != null;
+}
+
+export function friendlyType(type: string) {
+  return type === "tvshow" ? "TV shows" : type === "videogame" ? "video games" : type === "boardgame" ? "board games" : `${type}s`;
+}
+
+export function computeJournalStats(entries: MediaEntry[]) {
+  const hhEntries = entries.filter(isHeadHeartEntry);
+  const ratedEntries = entries
+    .map((entry) => ({ entry, score: getNormalizedScore(entry) }))
+    .filter((x): x is { entry: MediaEntry; score: number } => x.score !== null);
+
+  if (entries.length === 0) {
+    return {
+      hhEntries,
+      ratedCount: 0,
+      hotZone: "N/A",
+      voidZone: "All",
+      perType: [] as { type: string; count: number; hhCount: number; avgHead: number; avgHeart: number; best: string | null }[],
+      total: 0,
+      averageHead: 0,
+      averageHeart: 0,
+      averageRating: 0,
+      headDistribution: [0, 0, 0, 0, 0, 0],
+      heartDistribution: [0, 0, 0, 0, 0, 0],
+      topTypeLabel: "—",
+      topTypeCount: 0,
+      currentStreak: 0,
+      personality: { title: "Balanced", icon: "❀" },
+      headHeartInsight: "Log a rating to begin.",
+      favorites: [] as { entry: MediaEntry; score: number | null }[],
+      journey: {
+        hasAny: false,
+        avgFinishMs: null as number | null,
+        finishCount: 0,
+        avgWishlistMs: null as number | null,
+        wishlistCount: 0,
+        fastestFinish: null as { title: string; ms: number } | null,
+        longestInProgress: null as { title: string; ms: number } | null,
+        longestWishlist: null as { title: string; ms: number } | null,
+        byType: [] as { type: string; avgMs: number; count: number }[],
+      },
+    };
+  }
+
+  const counts: Record<string, number> = {};
+  hhEntries.forEach((e) => {
+    const key = `${Math.floor(e.headRating)}-${Math.floor(e.heartRating)}`;
+    counts[key] = (counts[key] || 0) + 1;
+  });
+  let maxCell = "";
+  let maxCount = 0;
+  Object.entries(counts).forEach(([k, v]) => {
+    if (v > maxCount) {
+      maxCount = v;
+      maxCell = k;
+    }
+  });
+  const hotZone = maxCell ? `Head ${maxCell.split("-")[0]} / Heart ${maxCell.split("-")[1]}` : "N/A";
+
+  const corners = { tl: 0, tr: 0, bl: 0, br: 0 };
+  hhEntries.forEach((e) => {
+    if (e.headRating >= 3 && e.heartRating <= 2) corners.tl++;
+    if (e.headRating >= 3 && e.heartRating >= 3) corners.tr++;
+    if (e.headRating <= 2 && e.heartRating <= 2) corners.bl++;
+    if (e.headRating <= 2 && e.heartRating >= 3) corners.br++;
+  });
+  const voidZone =
+    Object.entries(corners)
+      .filter(([, count]) => count === 0)
+      .map(([k]) => (k === "tl" ? "Academic" : k === "tr" ? "Masterpiece" : k === "bl" ? "Trash" : "Guilty Pleasure"))
+      .join(", ") || "None";
+
+  const types = Array.from(new Set(entries.map((e) => e.type)));
+  const perType = types.map((t) => {
+    const subset = entries.filter((e) => e.type === t);
+    const subsetHH = subset.filter(isHeadHeartEntry);
+    const avgHead = subsetHH.length ? subsetHH.reduce((s, e) => s + e.headRating, 0) / subsetHH.length : 0;
+    const avgHeart = subsetHH.length ? subsetHH.reduce((s, e) => s + e.heartRating, 0) / subsetHH.length : 0;
+    const subsetRated = subset
+      .map((e) => ({ e, s: getNormalizedScore(e) }))
+      .filter((x): x is { e: MediaEntry; s: number } => x.s !== null);
+    const best = subsetRated.length
+      ? subsetRated.reduce((a, b) => (a.s >= b.s ? a : b)).e.title
+      : null;
+    return { type: t, count: subset.length, hhCount: subsetHH.length, avgHead, avgHeart, best };
+  });
+
+  const averageHead = hhEntries.length ? hhEntries.reduce((s, e) => s + e.headRating, 0) / hhEntries.length : 0;
+  const averageHeart = hhEntries.length ? hhEntries.reduce((s, e) => s + e.heartRating, 0) / hhEntries.length : 0;
+  const averageRating = ratedEntries.length
+    ? ratedEntries.reduce((s, x) => s + x.score, 0) / ratedEntries.length
+    : 0;
+
+  const headDistribution = Array.from({ length: 6 }, (_, i) => hhEntries.filter((e) => Math.round(e.headRating) === i).length);
+  const heartDistribution = Array.from({ length: 6 }, (_, i) => hhEntries.filter((e) => Math.round(e.heartRating) === i).length);
+  const topType = [...perType].sort((a, b) => b.count - a.count)[0];
+
+  const favorites = entries
+    .filter((entry) => entry.isFavorite === true)
+    .map((entry) => ({ entry, score: getNormalizedScore(entry) }))
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.entry.dateWatched - a.entry.dateWatched)
+    .slice(0, 5);
+
+  const weekKey = (date: Date) => {
+    const monday = new Date(date);
+    monday.setHours(0, 0, 0, 0);
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+    return `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, "0")}-${String(monday.getDate()).padStart(2, "0")}`;
+  };
+  const loggedWeeks = new Set(entries.map((entry) => weekKey(new Date(entry.dateWatched))));
+  let currentStreak = 0;
+  const week = new Date();
+  while (loggedWeeks.has(weekKey(week))) {
+    currentStreak++;
+    week.setDate(week.getDate() - 7);
+  }
+
+  const difference = averageHeart - averageHead;
+  const personality =
+    difference > 0.35
+      ? { title: "Heart-leaning", icon: "♡" }
+      : difference < -0.35
+      ? { title: "Head-leaning", icon: "✦" }
+      : { title: "Balanced", icon: "❀" };
+  const headHeartInsight =
+    difference === 0
+      ? "Head and Heart averages match."
+      : `${Math.abs(difference).toFixed(1)} point${Math.abs(difference) >= 1 ? "s" : ""} toward ${difference > 0 ? "Heart" : "Head"}.`;
+
+  const finishDurations = entries
+    .filter((e): e is MediaEntry & { startedAt: number } => e.startedAt != null && e.dateWatched >= e.startedAt)
+    .map((e) => ({ title: e.title, type: e.type, ms: e.dateWatched - e.startedAt }));
+
+  const wishlistToFinish = entries
+    .filter((e): e is MediaEntry & { wishlistedAt: number } => e.wishlistedAt != null && e.dateWatched >= e.wishlistedAt)
+    .map((e) => ({ title: e.title, type: e.type, ms: e.dateWatched - e.wishlistedAt }));
+
+  const wishlistWait = entries
+    .filter((e): e is MediaEntry & { wishlistedAt: number } => e.wishlistedAt != null && (e.startedAt ?? e.dateWatched) >= e.wishlistedAt)
+    .map((e) => ({ title: e.title, ms: (e.startedAt ?? e.dateWatched) - e.wishlistedAt }));
+
+  const avgFinishMs = finishDurations.length
+    ? finishDurations.reduce((sum, x) => sum + x.ms, 0) / finishDurations.length
+    : null;
+  const avgWishlistMs = wishlistWait.length
+    ? wishlistWait.reduce((sum, x) => sum + x.ms, 0) / wishlistWait.length
+    : null;
+  const fastestFinish = finishDurations.length
+    ? finishDurations.reduce((a, b) => (a.ms <= b.ms ? a : b))
+    : null;
+  const longestInProgress = finishDurations.length
+    ? finishDurations.reduce((a, b) => (a.ms >= b.ms ? a : b))
+    : null;
+  const longestWishlist = wishlistToFinish.length
+    ? wishlistToFinish.reduce((a, b) => (a.ms >= b.ms ? a : b))
+    : null;
+
+  const finishByTypeMap = new Map<string, { sum: number; count: number }>();
+  finishDurations.forEach((d) => {
+    const cur = finishByTypeMap.get(d.type) ?? { sum: 0, count: 0 };
+    finishByTypeMap.set(d.type, { sum: cur.sum + d.ms, count: cur.count + 1 });
+  });
+  const journeyByType = [...finishByTypeMap.entries()]
+    .map(([t, v]) => ({ type: t, avgMs: v.sum / v.count, count: v.count }))
+    .sort((a, b) => b.count - a.count);
+
+  const journey = {
+    hasAny: finishDurations.length > 0 || wishlistToFinish.length > 0,
+    avgFinishMs,
+    finishCount: finishDurations.length,
+    avgWishlistMs,
+    wishlistCount: wishlistWait.length,
+    fastestFinish,
+    longestInProgress,
+    longestWishlist,
+    byType: journeyByType,
+  };
+
+  return {
+    hhEntries,
+    ratedCount: ratedEntries.length,
+    hotZone,
+    voidZone,
+    perType,
+    total: entries.length,
+    averageHead,
+    averageHeart,
+    averageRating,
+    headDistribution,
+    heartDistribution,
+    topTypeLabel: topType ? friendlyType(topType.type) : "—",
+    topTypeCount: topType?.count ?? 0,
+    currentStreak,
+    personality,
+    headHeartInsight,
+    favorites,
+    journey,
+  };
+}
+
+/**
+ * Resizes an uploaded image file to a square-bounded JPEG data URL + Blob for avatar uploads.
+ */
+export function resizeAvatarFile(
+  file: File,
+  maxSize = 256
+): Promise<{ blob: Blob; dataUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Failed to read image"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file"));
+      img.onload = () => {
+        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Canvas unavailable"));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) reject(new Error("Failed to encode image"));
+            else resolve({ blob, dataUrl });
+          },
+          "image/jpeg",
+          0.85
+        );
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
 }

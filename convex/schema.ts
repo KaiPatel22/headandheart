@@ -10,16 +10,52 @@ const ratingSystemValidator = v.union(
     v.literal("none")
 );
 
+const colorThemeValidator = v.union(
+    v.literal("rose"),
+    v.literal("ocean"),
+    v.literal("forest"),
+    v.literal("lavender"),
+    v.literal("amber"),
+    v.literal("coral"),
+    v.literal("teal"),
+    v.literal("crimson"),
+    v.literal("indigo"),
+    v.literal("mono")
+);
+
+const profileShowcaseValidator = v.union(
+    v.literal("all"),
+    v.literal("each"),
+    v.literal("movie"),
+    v.literal("book"),
+    v.literal("tvshow"),
+    v.literal("videogame"),
+    v.literal("boardgame")
+);
+
 // The schema is normally optional, but Convex Auth
 // requires indexes defined on `authTables`.
 // The schema provides more precise TypeScript types.
 export default defineSchema({
     ...authTables,
 
-    // User preferences (rating system, etc.)
+    // User preferences (rating system, theme, profile)
     userSettings: defineTable({
         userId: v.id("users"),
         ratingSystem: ratingSystemValidator,
+        colorTheme: v.optional(colorThemeValidator),
+        displayName: v.optional(v.string()),
+        bio: v.optional(v.string()),
+        avatarStorageId: v.optional(v.id("_storage")),
+        profileShowcase: v.optional(profileShowcaseValidator),
+        profileVisibility: v.optional(
+            v.object({
+                showTopMovies: v.boolean(),
+                showJournalStats: v.boolean(),
+                showContributionGraph: v.boolean(),
+                showHeatmapAndScatter: v.boolean(),
+            })
+        ),
     }).index("by_user", ["userId"]),
 
     // Media entries for rating movies, books, TV shows, video games, board games
@@ -43,6 +79,7 @@ export default defineSchema({
         creator: v.optional(v.string()), // director, author, creator, etc.
         notes: v.optional(v.string()),
         posterUrl: v.optional(v.string()),
+        isFavorite: v.optional(v.boolean()),
     })
         .index("by_user", ["userId"])
         .index("by_user_and_type", ["userId", "type"]),
