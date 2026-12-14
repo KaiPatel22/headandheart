@@ -10,6 +10,19 @@ const ratingSystemValidator = v.union(
     v.literal("none")
 );
 
+const colorThemeValidator = v.union(
+    v.literal("rose"),
+    v.literal("ocean"),
+    v.literal("forest"),
+    v.literal("lavender"),
+    v.literal("amber"),
+    v.literal("coral"),
+    v.literal("teal"),
+    v.literal("crimson"),
+    v.literal("indigo"),
+    v.literal("mono")
+);
+
 // The schema is normally optional, but Convex Auth
 // requires indexes defined on `authTables`.
 // The schema provides more precise TypeScript types.
@@ -20,7 +33,7 @@ export default defineSchema({
     userSettings: defineTable({
         userId: v.id("users"),
         ratingSystem: ratingSystemValidator,
-        colorTheme: v.optional(v.string()),
+        colorTheme: v.optional(colorThemeValidator),
         displayName: v.optional(v.string()),
         bio: v.optional(v.string()),
         avatarStorageId: v.optional(v.id("_storage")),

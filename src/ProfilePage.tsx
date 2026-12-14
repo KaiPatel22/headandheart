@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
@@ -21,7 +21,6 @@ import {
   StatCard,
   TasteGalaxy,
 } from "./Stats";
-import { useDemo } from "./demo";
 
 interface ProfilePageProps {
   entries: MediaEntry[];
@@ -133,15 +132,83 @@ function CompactPosterRating({ entry }: { entry: MediaEntry }) {
   );
 }
 
+function ProfileEntryModal({
+  entry,
+  onClose,
+}: {
+  entry: MediaEntry;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2 className="truncate">{entry.title}</h2>
+          <button
+            type="button"
+            className="icon-close-btn"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            ✕
+          </button>
+        </div>
+        <div className="flex gap-4 items-start">
+          {entry.posterUrl && (
+            <img
+              src={entry.posterUrl}
+              alt={entry.title}
+              className="w-24 rounded-lg border shrink-0"
+              style={{ aspectRatio: "2 / 3", objectFit: "cover", borderColor: "var(--app-border)" }}
+            />
+          )}
+          <div className="min-w-0 flex-1 flex flex-col gap-1.5">
+            <p className="text-sm opacity-75 capitalize">
+              {friendlyType(entry.type)}
+              {entry.creator ? ` · ${entry.creator}` : ""}
+            </p>
+            <div className="text-base">
+              <CompactPosterRating entry={entry} />
+            </div>
+            {entry.headRating != null && entry.heartRating != null && (
+              <p className="text-xs opacity-70">
+                Head {entry.headRating}/5 · Heart {entry.heartRating}/5
+              </p>
+            )}
+            <p className="text-xs opacity-60">
+              Logged {new Date(entry.dateWatched).toLocaleDateString(undefined, {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+              })}
+            </p>
+            {entry.notes && (
+              <p className="entry-note mt-2">{entry.notes}</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function ProfilePage({ entries, settings, onBack, onToast }: ProfilePageProps) {
-  const { isDemo, updateDemo } = useDemo();
   const generateUploadUrl = useMutation(api.users.generateUploadUrl);
   const updateUserProfile = useMutation(api.users.updateUserProfile);
 
   const initialVisibility: ProfileVisibility =
     settings.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY;
 
-  const [editing, setEditing] = useState(!settings.displayName);
+  const [editing, setEditing] = useState(false);
+  const isEditing = editing || !settings.displayName;
   const [activityOpen, setActivityOpen] = useState(false);
   const [activityTypeFilter, setActivityTypeFilter] = useState<"all" | MediaType>("all");
   const [activitySort, setActivitySort] = useState<ActivitySort>("dateNewest");
@@ -235,23 +302,6 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
     setSaving(true);
     setError(null);
     try {
-      if (isDemo) {
-        updateDemo((prev) => ({
-          ...prev,
-          settings: {
-            ...prev.settings,
-            displayName: trimmedName,
-            bio: bio.trim() || undefined,
-            avatarUrl: clearAvatar ? undefined : (avatarPreview ?? prev.settings.avatarUrl),
-            profileVisibility: visibility,
-          },
-        }));
-        setPendingBlob(null);
-        setClearAvatar(false);
-        setEditing(false);
-        onToast("Profile updated.");
-        return;
-      }
 
       let avatarStorageId: Id<"_storage"> | undefined;
       if (pendingBlob) {
@@ -297,16 +347,20 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
     setEditing(true);
   };
 
-  const activeVisibility = editing
+  const activeVisibility = isEditing
     ? visibility
     : (settings.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY);
 
-  const initials = (settings.displayName || "?")
-    .split(/\s+/)
-    .map((p) => p[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
+  const computeInitials = (name: string) =>
+    (name.trim() || "?")
+      .split(/\s+/)
+      .map((p) => p[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase();
+
+  const initials = computeInitials(settings.displayName || "?");
+  const editInitials = computeInitials(displayName.trim() || settings.displayName || "?");
 
   if (activityOpen) {
     return (
@@ -400,55 +454,10 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
         </section>
 
         {selectedEntry && (
-          <div className="modal-overlay" onClick={() => setSelectedEntry(null)}>
-            <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h2 className="truncate">{selectedEntry.title}</h2>
-                <button
-                  type="button"
-                  className="icon-close-btn"
-                  onClick={() => setSelectedEntry(null)}
-                  aria-label="Close"
-                >
-                  ✕
-                </button>
-              </div>
-              <div className="flex gap-4 items-start">
-                {selectedEntry.posterUrl && (
-                  <img
-                    src={selectedEntry.posterUrl}
-                    alt={selectedEntry.title}
-                    className="w-24 rounded-lg border shrink-0"
-                    style={{ aspectRatio: "2 / 3", objectFit: "cover", borderColor: "var(--app-border)" }}
-                  />
-                )}
-                <div className="min-w-0 flex-1 flex flex-col gap-1.5">
-                  <p className="text-sm opacity-75 capitalize">
-                    {friendlyType(selectedEntry.type)}
-                    {selectedEntry.creator ? ` · ${selectedEntry.creator}` : ""}
-                  </p>
-                  <div className="text-base">
-                    <CompactPosterRating entry={selectedEntry} />
-                  </div>
-                  {selectedEntry.headRating != null && selectedEntry.heartRating != null && (
-                    <p className="text-xs opacity-70">
-                      Head {selectedEntry.headRating}/5 · Heart {selectedEntry.heartRating}/5
-                    </p>
-                  )}
-                  <p className="text-xs opacity-60">
-                    Logged {new Date(selectedEntry.dateWatched).toLocaleDateString(undefined, {
-                      month: "short",
-                      day: "numeric",
-                      year: "numeric",
-                    })}
-                  </p>
-                  {selectedEntry.notes && (
-                    <p className="entry-note mt-2">{selectedEntry.notes}</p>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
+          <ProfileEntryModal
+            entry={selectedEntry}
+            onClose={() => setSelectedEntry(null)}
+          />
         )}
       </div>
     );
@@ -460,7 +469,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-4xl">Profile</h1>
           <div className="flex items-center gap-2">
-            {!editing && (
+            {!isEditing && (
               <button type="button" onClick={startEdit} className="btn btn-primary btn-sm">
                 Edit profile
               </button>
@@ -471,7 +480,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
           </div>
         </div>
 
-        {!editing ? (
+        {!isEditing ? (
           <div className="profile-header-top">
             {settings.avatarUrl ? (
               <img src={settings.avatarUrl} alt={settings.displayName ?? "Profile"} className="profile-avatar-lg" />
@@ -494,7 +503,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
                 <img src={avatarPreview} alt="Avatar preview" className="avatar-preview-sm" />
               ) : (
                 <div className="profile-avatar-placeholder" style={{ width: "3rem", height: "3rem", fontSize: "1.2rem" }}>
-                  {initials}
+                  {editInitials}
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2">
@@ -622,7 +631,13 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
           ) : (
             <div className="top-movies-row">
               {topMovies.map(({ entry, score }, index) => (
-                <div className="top-movie-card" key={entry._id}>
+                <button
+                  type="button"
+                  className="top-movie-card lb-recent-btn"
+                  key={entry._id}
+                  onClick={() => setSelectedEntry(entry)}
+                  title={entry.title}
+                >
                   <div className="top-movie-poster-wrap">
                     {entry.posterUrl ? (
                       <img src={entry.posterUrl} alt={entry.title} className="top-movie-poster" />
@@ -639,7 +654,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
                   {score !== null && (
                     <span className="top-movie-score">{score.toFixed(1)}</span>
                   )}
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -740,55 +755,10 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
       </section>
 
       {selectedEntry && (
-        <div className="modal-overlay" onClick={() => setSelectedEntry(null)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2 className="truncate">{selectedEntry.title}</h2>
-              <button
-                type="button"
-                className="icon-close-btn"
-                onClick={() => setSelectedEntry(null)}
-                aria-label="Close"
-              >
-                ✕
-              </button>
-            </div>
-            <div className="flex gap-4 items-start">
-              {selectedEntry.posterUrl && (
-                <img
-                  src={selectedEntry.posterUrl}
-                  alt={selectedEntry.title}
-                  className="w-24 rounded-lg border shrink-0"
-                  style={{ aspectRatio: "2 / 3", objectFit: "cover", borderColor: "var(--app-border)" }}
-                />
-              )}
-              <div className="min-w-0 flex-1 flex flex-col gap-1.5">
-                <p className="text-sm opacity-75 capitalize">
-                  {friendlyType(selectedEntry.type)}
-                  {selectedEntry.creator ? ` · ${selectedEntry.creator}` : ""}
-                </p>
-                <div className="text-base">
-                  <CompactPosterRating entry={selectedEntry} />
-                </div>
-                {selectedEntry.headRating != null && selectedEntry.heartRating != null && (
-                  <p className="text-xs opacity-70">
-                    Head {selectedEntry.headRating}/5 · Heart {selectedEntry.heartRating}/5
-                  </p>
-                )}
-                <p className="text-xs opacity-60">
-                  Logged {new Date(selectedEntry.dateWatched).toLocaleDateString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                    year: "numeric",
-                  })}
-                </p>
-                {selectedEntry.notes && (
-                  <p className="entry-note mt-2">{selectedEntry.notes}</p>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <ProfileEntryModal
+          entry={selectedEntry}
+          onClose={() => setSelectedEntry(null)}
+        />
       )}
     </div>
   );

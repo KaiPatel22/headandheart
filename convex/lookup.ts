@@ -125,7 +125,7 @@ export const searchMedia = action({
       try {
         const gameQuery = encodeURIComponent(`${args.query.trim()} ${args.type === "videogame" ? "video game" : "board game"}`);
         const res = await fetchWithRetry(
-          `${WIKI_BASE}?action=query&generator=search&gsrsearch=${gameQuery}&gsrlimit=8&prop=pageimages&pithumbsize=300&piprop=thumbnail&format=json&origin=*`
+          `${WIKI_BASE}?action=query&generator=search&gsrsearch=${gameQuery}&gsrlimit=8&prop=pageimages&pithumbsize=300&piprop=thumbnail&pilimit=8&pilicense=any&format=json&origin=*`
         );
         if (!res.ok) {
           console.error(`Wikipedia search failed: ${res.status} ${res.statusText}`);

@@ -10,6 +10,19 @@ export const ratingSystemValidator = v.union(
   v.literal("none")
 );
 
+export const colorThemeValidator = v.union(
+  v.literal("rose"),
+  v.literal("ocean"),
+  v.literal("forest"),
+  v.literal("lavender"),
+  v.literal("amber"),
+  v.literal("coral"),
+  v.literal("teal"),
+  v.literal("crimson"),
+  v.literal("indigo"),
+  v.literal("mono")
+);
+
 const profileVisibilityValidator = v.object({
   showTopMovies: v.boolean(),
   showJournalStats: v.boolean(),
@@ -77,7 +90,7 @@ export const getUserSettings = query({
 export const updateUserSettings = mutation({
   args: {
     ratingSystem: v.optional(ratingSystemValidator),
-    colorTheme: v.optional(v.string()),
+    colorTheme: v.optional(colorThemeValidator),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -87,7 +100,10 @@ export const updateUserSettings = mutation({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .first();
     if (existing) {
-      const updates: Record<string, unknown> = {};
+      const updates: {
+        ratingSystem?: typeof args.ratingSystem;
+        colorTheme?: typeof args.colorTheme;
+      } = {};
       if (args.ratingSystem !== undefined) updates.ratingSystem = args.ratingSystem;
       if (args.colorTheme !== undefined) updates.colorTheme = args.colorTheme;
       await ctx.db.patch("userSettings", existing._id, updates);

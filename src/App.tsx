@@ -36,7 +36,6 @@ import {
   type UnifiedMedia,
   type WorkspaceData,
 } from "./types";
-import { DemoContext, createInitialDemoWorkspace, useDemo } from "./demo";
 
 const StatsView = lazy(() => import("./Stats"));
 const ProfilePage = lazy(() => import("./ProfilePage"));
@@ -82,13 +81,20 @@ function setCachedWorkspace(data: WorkspaceData) {
 }
 
 function clearAllCaches() {
-  [WORKSPACE_CACHE_KEY, PENDING_RATING_SYSTEM_KEY, ...LEGACY_CACHE_KEYS].forEach((k) => {
+  [
+    WORKSPACE_CACHE_KEY,
+    PENDING_RATING_SYSTEM_KEY,
+    PENDING_PROFILE_KEY,
+    COLOR_THEME_STORAGE_KEY,
+    ...LEGACY_CACHE_KEYS,
+  ].forEach((k) => {
     try {
       localStorage.removeItem(k);
     } catch {
       /* ignore */
     }
   });
+  delete document.documentElement.dataset.accent;
 }
 
 const Icons = {
@@ -358,7 +364,7 @@ function useTheme() {
 }
 
 function useColorTheme(workspaceColorTheme?: string) {
-  const [colorTheme, setColorTheme] = useState<ColorThemeId>(() => {
+  const [fallbackTheme] = useState<ColorThemeId>(() => {
     const attr = document.documentElement.dataset.accent;
     if (attr && COLOR_THEMES.some((t) => t.id === attr)) return attr as ColorThemeId;
     try {
@@ -370,10 +376,27 @@ function useColorTheme(workspaceColorTheme?: string) {
     return "rose";
   });
 
+  const [optimistic, setOptimistic] = useState<{
+    theme: ColorThemeId;
+    from?: string;
+  } | null>(null);
+
+  const isValidWorkspace =
+    Boolean(workspaceColorTheme) && COLOR_THEMES.some((t) => t.id === workspaceColorTheme);
+
   const effectiveColorTheme: ColorThemeId =
-    workspaceColorTheme && COLOR_THEMES.some((t) => t.id === workspaceColorTheme)
+    optimistic && workspaceColorTheme === optimistic.from
+      ? optimistic.theme
+      : isValidWorkspace
       ? (workspaceColorTheme as ColorThemeId)
-      : colorTheme;
+      : optimistic?.theme ?? fallbackTheme;
+
+  const setOptimisticColorTheme = useCallback(
+    (next: ColorThemeId | null) => {
+      setOptimistic(next === null ? null : { theme: next, from: workspaceColorTheme });
+    },
+    [workspaceColorTheme]
+  );
 
   useEffect(() => {
     if (effectiveColorTheme === "rose") {
@@ -388,7 +411,7 @@ function useColorTheme(workspaceColorTheme?: string) {
     }
   }, [effectiveColorTheme]);
 
-  return [effectiveColorTheme, setColorTheme] as const;
+  return [effectiveColorTheme, setOptimisticColorTheme] as const;
 }
 
 function LoadingSkeleton() {
@@ -480,60 +503,7 @@ export default function App() {
     getCachedWorkspace()
   );
   const [toast, setToast] = useState<string | null>(null);
-
-  const [demoWorkspace, setDemoWorkspace] = useState<WorkspaceData | null>(() => {
-    try {
-      if (sessionStorage.getItem("headandheart_demo_mode") === "1") {
-        return createInitialDemoWorkspace();
-      }
-    } catch {
-      /* ignore */
-    }
-    return null;
-  });
-
-  const updateDemo = useCallback((updater: (prev: WorkspaceData) => WorkspaceData) => {
-    setDemoWorkspace((prev) => (prev ? updater(prev) : prev));
-  }, []);
-
-  const enterDemoMode = useCallback(
-    (overrides?: {
-      displayName?: string;
-      bio?: string;
-      avatarUrl?: string;
-      ratingSystem?: RatingSystem;
-    }) => {
-      const initial = createInitialDemoWorkspace();
-      if (overrides) {
-        initial.settings = {
-          ...initial.settings,
-          displayName: overrides.displayName?.trim() || initial.settings.displayName,
-          bio: overrides.bio?.trim() || initial.settings.bio,
-          avatarUrl: overrides.avatarUrl ?? initial.settings.avatarUrl,
-          ratingSystem: overrides.ratingSystem ?? initial.settings.ratingSystem,
-        };
-      }
-      try {
-        sessionStorage.setItem("headandheart_demo_mode", "1");
-      } catch {
-        /* ignore */
-      }
-      setDemoWorkspace(initial);
-      setView("home");
-      setToast("Signed into Demo Account.");
-    },
-    []
-  );
-
-  const exitDemoMode = useCallback(() => {
-    try {
-      sessionStorage.removeItem("headandheart_demo_mode");
-    } catch {
-      /* ignore */
-    }
-    setDemoWorkspace(null);
-    setView("home");
-  }, []);
+  const applyingPendingProfileRef = useRef(false);
 
   // Global modals lifted to App so they work from any view (Journal or Stats)
   const [showAddModal, setShowAddModal] = useState(false);
@@ -543,12 +513,10 @@ export default function App() {
 
   const liveWorkspace = useQuery(
     api.mediaEntries.getWorkspaceData,
-    isAuthenticated && !demoWorkspace ? {} : "skip"
+    isAuthenticated ? {} : "skip"
   ) as WorkspaceData | null | undefined;
 
-  const [colorTheme, setColorTheme] = useColorTheme(
-    demoWorkspace?.settings.colorTheme ?? liveWorkspace?.settings.colorTheme
-  );
+  const [colorTheme, setColorTheme] = useColorTheme(liveWorkspace?.settings.colorTheme);
 
   const updateUserSettings = useMutation(api.users.updateUserSettings);
   const updateUserProfile = useMutation(api.users.updateUserProfile);
@@ -584,52 +552,78 @@ export default function App() {
 
   // Apply pending profile (name, optional bio & avatar) chosen during sign-up
   useEffect(() => {
-    if (!isAuthenticated || !liveWorkspace) return;
+    if (!isAuthenticated || !liveWorkspace || applyingPendingProfileRef.current) return;
     let raw: string | null = null;
     try {
       raw = localStorage.getItem(PENDING_PROFILE_KEY);
       if (!raw) return;
-      localStorage.removeItem(PENDING_PROFILE_KEY);
     } catch {
       return;
     }
+    let pending: {
+      displayName?: string;
+      bio?: string;
+      avatarDataUrl?: string;
+    };
     try {
-      const pending = JSON.parse(raw) as {
+      pending = JSON.parse(raw) as {
         displayName?: string;
         bio?: string;
         avatarDataUrl?: string;
       };
-      if (!pending.displayName?.trim()) return;
-      const applyProfile = async () => {
-        let avatarStorageId: Id<"_storage"> | undefined;
-        if (pending.avatarDataUrl) {
-          try {
-            const blobRes = await fetch(pending.avatarDataUrl);
-            const blob = await blobRes.blob();
-            const uploadUrl = await generateUploadUrl({});
-            const uploadRes = await fetch(uploadUrl, {
-              method: "POST",
-              headers: { "Content-Type": blob.type || "image/jpeg" },
-              body: blob,
-            });
-            if (uploadRes.ok) {
-              const json = (await uploadRes.json()) as { storageId: Id<"_storage"> };
-              avatarStorageId = json.storageId;
-            }
-          } catch {
-            /* ignore avatar upload failure on signup */
-          }
-        }
-        await updateUserProfile({
-          displayName: pending.displayName!.trim(),
-          bio: pending.bio?.trim() || undefined,
-          avatarStorageId,
-        });
-      };
-      void applyProfile();
     } catch {
-      /* ignore */
+      try {
+        localStorage.removeItem(PENDING_PROFILE_KEY);
+      } catch {
+        /* ignore */
+      }
+      return;
     }
+    if (!pending.displayName?.trim()) {
+      try {
+        localStorage.removeItem(PENDING_PROFILE_KEY);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    applyingPendingProfileRef.current = true;
+    const applyProfile = async () => {
+      let avatarStorageId: Id<"_storage"> | undefined;
+      if (pending.avatarDataUrl) {
+        try {
+          const blobRes = await fetch(pending.avatarDataUrl);
+          const blob = await blobRes.blob();
+          const uploadUrl = await generateUploadUrl({});
+          const uploadRes = await fetch(uploadUrl, {
+            method: "POST",
+            headers: { "Content-Type": blob.type || "image/jpeg" },
+            body: blob,
+          });
+          if (uploadRes.ok) {
+            const json = (await uploadRes.json()) as { storageId: Id<"_storage"> };
+            avatarStorageId = json.storageId;
+          }
+        } catch {
+          /* ignore avatar upload failure on signup */
+        }
+      }
+      await updateUserProfile({
+        displayName: pending.displayName!.trim(),
+        bio: pending.bio?.trim() || undefined,
+        avatarStorageId,
+      });
+      try {
+        localStorage.removeItem(PENDING_PROFILE_KEY);
+      } catch {
+        /* ignore */
+      }
+    };
+    void applyProfile().catch((err) => {
+      applyingPendingProfileRef.current = false;
+      console.error("Failed to apply sign-up profile:", err);
+      setToast("Could not save sign-up profile.");
+    });
   }, [isAuthenticated, liveWorkspace, generateUploadUrl, updateUserProfile]);
 
   // Auto-dismiss toasts
@@ -639,15 +633,14 @@ export default function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  const isDemo = demoWorkspace !== null;
-  const workspace = demoWorkspace ?? liveWorkspace ?? cachedWorkspace;
+  const workspace = liveWorkspace ?? cachedWorkspace;
   const ratingSystem: RatingSystem = workspace?.settings.ratingSystem ?? "head_heart";
 
-  // Show the persistent authenticated shell if signed in, in demo mode, or while auth resolves with a cached snapshot.
-  const hasWorkspaceShell = isAuthenticated || isDemo || (authLoading && cachedWorkspace !== null);
-  const showFirstTimeLoading = !isDemo && authLoading && cachedWorkspace === null;
-  const showWelcome = !isDemo && !authLoading && !isAuthenticated;
-  const isReadOnly = !isAuthenticated && !isDemo;
+  // Show the persistent authenticated shell if signed in, or while auth resolves with a cached snapshot.
+  const hasWorkspaceShell = isAuthenticated || (authLoading && cachedWorkspace !== null);
+  const showFirstTimeLoading = authLoading && cachedWorkspace === null;
+  const showWelcome = !authLoading && !isAuthenticated;
+  const isReadOnly = !isAuthenticated;
 
   const handleOpenAdd = useCallback(() => {
     if (isReadOnly) return;
@@ -657,7 +650,7 @@ export default function App() {
   }, [isReadOnly, route, navigate]);
 
   return (
-    <DemoContext.Provider value={{ isDemo, updateDemo }}>
+    <>
       <Header
         route={route}
         onNavigate={navigate}
@@ -672,8 +665,6 @@ export default function App() {
         onThemeToggle={toggleTheme}
         isEffectivelyAuthenticated={hasWorkspaceShell}
         readOnly={isReadOnly}
-        isDemo={isDemo}
-        onDemoSignOut={exitDemoMode}
         onAddClick={handleOpenAdd}
         onOpenSettings={() => setShowSettings(true)}
         onOpenImport={() => setShowImport(true)}
@@ -755,7 +746,7 @@ export default function App() {
               <ViewErrorBoundary>
                 <Suspense fallback={<div className="collection-content"><LoadingSkeleton /></div>}>
                   <LandingPage
-                    authCard={<SignInForm onDemoLogin={enterDemoMode} />}
+                    authCard={<SignInForm />}
                     onNavigate={navigate}
                     theme={theme}
                     onThemeToggle={toggleTheme}
@@ -842,7 +833,7 @@ export default function App() {
           <div className="toast">{toast}</div>
         </div>
       )}
-    </DemoContext.Provider>
+    </>
   );
 }
 
@@ -857,8 +848,6 @@ function Header({
   onThemeToggle,
   isEffectivelyAuthenticated,
   readOnly,
-  isDemo,
-  onDemoSignOut,
   onAddClick,
   onOpenSettings,
   onOpenImport,
@@ -874,8 +863,6 @@ function Header({
   onThemeToggle: () => void;
   isEffectivelyAuthenticated: boolean;
   readOnly: boolean;
-  isDemo?: boolean;
-  onDemoSignOut?: () => void;
   onAddClick: () => void;
   onOpenSettings: () => void;
   onOpenImport: () => void;
@@ -1086,16 +1073,12 @@ function Header({
                     className="dropdown-item"
                     onClick={() => {
                       clearAllCaches();
-                      if (isDemo) {
-                        onDemoSignOut?.();
-                      } else {
-                        void signOut();
-                      }
+                      void signOut();
                       setMenuOpen(false);
                     }}
                   >
                     {Icons.signOut}
-                    <span>{isDemo ? "Exit Demo" : "Sign Out"}</span>
+                    <span>Sign Out</span>
                   </button>
                 </div>
               )}
@@ -1131,16 +1114,7 @@ function Header({
   );
 }
 
-function SignInForm({
-  onDemoLogin,
-}: {
-  onDemoLogin?: (overrides?: {
-    displayName?: string;
-    bio?: string;
-    avatarUrl?: string;
-    ratingSystem?: RatingSystem;
-  }) => void;
-}) {
+function SignInForm() {
   const { signIn } = useAuthActions();
   const [flow, setFlow] = useState<"signIn" | "signUp">("signIn");
   const [selectedSystem, setSelectedSystem] = useState<RatingSystem>("head_heart");
@@ -1292,27 +1266,6 @@ function SignInForm({
           {loading ? "..." : flow === "signIn" ? "Sign in" : "Start journal"}
         </button>
 
-        {onDemoLogin && (
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() =>
-              onDemoLogin(
-                flow === "signUp"
-                  ? {
-                      displayName: displayName.trim() || undefined,
-                      bio: bio.trim() || undefined,
-                      avatarUrl: avatarDataUrl,
-                      ratingSystem: selectedSystem,
-                    }
-                  : undefined
-              )
-            }
-          >
-            Try Demo Account (No backend needed)
-          </button>
-        )}
-
         <div className="text-center text-sm mt-1">
           <span className="opacity-65">
             {flow === "signIn" ? "No account? " : "Already have one? "}
@@ -1366,7 +1319,7 @@ function Content({
   const [sortOption, setSortOption] = useState<SortOption>("dateNewest");
   const [headWeight, setHeadWeight] = useState(50);
   const [editingItem, setEditingItem] = useState<UnifiedMedia | null>(null);
-  const [inspectingItem, setInspectingItem] = useState<UnifiedMedia | null>(null);
+  const [inspectingKey, setInspectingKey] = useState<{ id: string; status: AppMode } | null>(null);
   const [completingItem, setCompletingItem] = useState<CurrentlyItem | null>(null);
 
   const counts = useMemo(() => {
@@ -1402,6 +1355,14 @@ function Content({
       })),
     ];
   }, [workspace]);
+
+  const inspectingItem = useMemo(
+    () =>
+      inspectingKey
+        ? allUnified.find((u) => u._id === inspectingKey.id && u.status === inspectingKey.status) ?? null
+        : null,
+    [allUnified, inspectingKey]
+  );
 
   const hasHeadHeartEntries = useMemo(
     () => (workspace?.library ?? []).some((e) => e.headRating != null && e.heartRating != null),
@@ -1586,17 +1547,17 @@ function Content({
         <MediaDetailModal
           item={inspectingItem}
           readOnly={readOnly}
-          onClose={() => setInspectingItem(null)}
+          onClose={() => setInspectingKey(null)}
           onEdit={() => {
             const target = inspectingItem;
-            setInspectingItem(null);
+            setInspectingKey(null);
             setEditingItem(target);
           }}
           onComplete={
             inspectingItem.status === "currently"
               ? () => {
                   const target = inspectingItem;
-                  setInspectingItem(null);
+                  setInspectingKey(null);
                   setCompletingItem(target);
                 }
               : undefined
@@ -1682,7 +1643,7 @@ function Content({
               item={item}
               showStatusBadge={statusFilter === "all"}
               headWeight={isSortingByRating ? headWeight : 50}
-              onInspect={() => setInspectingItem(item)}
+              onInspect={() => setInspectingKey({ id: item._id, status: item.status })}
               onComplete={
                 item.status === "currently" ? () => setCompletingItem(item) : undefined
               }
@@ -1797,7 +1758,6 @@ function MediaCard({
   onToast?: (message: string) => void;
   readOnly?: boolean;
 }) {
-  const { isDemo, updateDemo } = useDemo();
   const promoteToCurrently = useMutation(api.currently.promoteToCurrently);
   const toggleFavorite = useMutation(api.mediaEntries.toggleFavorite);
 
@@ -1819,28 +1779,6 @@ function MediaCard({
     if (!wishlist) return;
     setBusy(true);
     try {
-      if (isDemo) {
-        updateDemo((prev) => ({
-          ...prev,
-          wishlist: prev.wishlist.filter((w) => w._id !== wishlist._id),
-          currently: [
-            ...prev.currently,
-            {
-              _id: `demo_c_${Date.now()}` as Id<"currentlyItems">,
-              title: wishlist.title,
-              type: wishlist.type,
-              dateStarted: Date.now(),
-              wishlistedAt: wishlist.dateAdded,
-              progress: 0,
-              creator: wishlist.creator,
-              notes: wishlist.notes,
-              posterUrl: wishlist.posterUrl,
-            },
-          ],
-        }));
-        onToast?.("Moved to In Progress.");
-        return;
-      }
       await promoteToCurrently({ wishlistItemId: wishlist._id });
       onToast?.("Moved to In Progress.");
     } catch (error) {
@@ -1886,15 +1824,6 @@ function MediaCard({
                   title={entry.isFavorite ? "Remove from favourites" : "Mark as favourite"}
                   onClick={() => {
                     const next = !entry.isFavorite;
-                    if (isDemo) {
-                      updateDemo((prev) => ({
-                        ...prev,
-                        library: prev.library.map((e) =>
-                          e._id === entry._id ? { ...e, isFavorite: next } : e
-                        ),
-                      }));
-                      return;
-                    }
                     void toggleFavorite({
                       id: entry._id,
                       isFavorite: next,
@@ -2002,7 +1931,6 @@ function MediaDetailModal({
   onComplete?: () => void;
   onToast?: (message: string) => void;
 }) {
-  const { isDemo, updateDemo } = useDemo();
   const deleteEntry = useMutation(api.mediaEntries.deleteMediaEntry);
   const deleteWishlistItem = useMutation(api.wishlist.deleteWishlistItem);
   const deleteCurrentlyItem = useMutation(api.currently.deleteCurrentlyItem);
@@ -2095,17 +2023,6 @@ function MediaDetailModal({
     if (busy) return;
     setBusy(true);
     try {
-      if (isDemo) {
-        updateDemo((prev) => ({
-          ...prev,
-          library: entry ? prev.library.filter((e) => e._id !== entry._id) : prev.library,
-          wishlist: wishlist ? prev.wishlist.filter((w) => w._id !== wishlist._id) : prev.wishlist,
-          currently: currently ? prev.currently.filter((c) => c._id !== currently._id) : prev.currently,
-        }));
-        onToast?.("Deleted.");
-        onClose();
-        return;
-      }
       if (entry) await deleteEntry({ id: entry._id });
       else if (wishlist) await deleteWishlistItem({ id: wishlist._id });
       else if (currently) await deleteCurrentlyItem({ id: currently._id });
@@ -2133,16 +2050,6 @@ function MediaDetailModal({
                 className={`fav-btn ${entry.isFavorite ? "is-fav" : ""}`}
                 onClick={() => {
                   const next = !entry.isFavorite;
-                  if (isDemo) {
-                    updateDemo((prev) => ({
-                      ...prev,
-                      library: prev.library.map((e) =>
-                        e._id === entry._id ? { ...e, isFavorite: next } : e
-                      ),
-                    }));
-                    onToast?.(next ? "Marked as favourite." : "Removed from favourites.");
-                    return;
-                  }
                   void toggleFavorite({ id: entry._id, isFavorite: next }).then(() => {
                     onToast?.(next ? "Marked as favourite." : "Removed from favourites.");
                   });
@@ -2456,7 +2363,6 @@ function MediaModal({
   onClose: () => void;
   onSuccess?: (message: string) => void;
 }) {
-  const { isDemo, updateDemo } = useDemo();
   const addEntry = useMutation(api.mediaEntries.addMediaEntry);
   const updateEntry = useMutation(api.mediaEntries.updateMediaEntry);
   const addCurrently = useMutation(api.currently.addCurrentlyItem);
@@ -2591,77 +2497,6 @@ function MediaModal({
     const trimmedNotes = notes.trim() || undefined;
 
     try {
-      if (isDemo) {
-        const r = buildRatingPayload();
-        updateDemo((prev) => {
-          let library = prev.library;
-          let currently = prev.currently;
-          let wishlist = prev.wishlist;
-          if (isEditing && existing) {
-            if (existing.status === "library") library = library.filter((x) => x._id !== existing._id);
-            if (existing.status === "currently") currently = currently.filter((x) => x._id !== existing._id);
-            if (existing.status === "wishlist") wishlist = wishlist.filter((x) => x._id !== existing._id);
-          }
-          if (status === "library") {
-            const newId = (isEditing && existing?.status === "library" ? existing._id : `demo_m_${Date.now()}`) as Id<"mediaEntries">;
-            library = [
-              ...library,
-              {
-                _id: newId,
-                title: trimmedTitle,
-                type,
-                dateWatched: timestamp,
-                creator: trimmedCreator,
-                notes: trimmedNotes,
-                posterUrl,
-                headRating: r.headRating,
-                heartRating: r.heartRating,
-                rating: r.rating,
-                ratingSystem: r.ratingSystem,
-                isFavorite: isFavorite || undefined,
-              },
-            ];
-          } else if (status === "currently") {
-            const newId = (isEditing && existing?.status === "currently" ? existing._id : `demo_c_${Date.now()}`) as Id<"currentlyItems">;
-            currently = [
-              ...currently,
-              {
-                _id: newId,
-                title: trimmedTitle,
-                type,
-                dateStarted: timestamp,
-                progress,
-                creator: trimmedCreator,
-                notes: trimmedNotes,
-                posterUrl,
-                totalPages: type === "book" && totalPages > 0 ? totalPages : undefined,
-                totalEpisodes: type === "tvshow" && totalEpisodes > 0 ? totalEpisodes : undefined,
-                currentSeason: type === "tvshow" && useSeasonEpisode && currentSeason > 0 ? currentSeason : undefined,
-                currentEpisode: type === "tvshow" && useSeasonEpisode && currentEpisode > 0 ? currentEpisode : undefined,
-              },
-            ];
-          } else {
-            const newId = (isEditing && existing?.status === "wishlist" ? existing._id : `demo_w_${Date.now()}`) as Id<"wishlistItems">;
-            wishlist = [
-              ...wishlist,
-              {
-                _id: newId,
-                title: trimmedTitle,
-                type,
-                dateAdded: timestamp,
-                creator: trimmedCreator,
-                notes: trimmedNotes,
-                posterUrl,
-              },
-            ];
-          }
-          return { ...prev, library, currently, wishlist };
-        });
-        onSuccess?.(isEditing ? "Saved." : "Added.");
-        onClose();
-        return;
-      }
-
       if (isEditing && existing) {
         if (existing.status !== status) {
           const r = buildRatingPayload();
@@ -3291,7 +3126,6 @@ function CompleteModal({
   onClose: () => void;
   onSuccess?: (message: string) => void;
 }) {
-  const { isDemo, updateDemo } = useDemo();
   const completeCurrently = useMutation(api.currently.completeCurrently);
   const [hasRating, setHasRating] = useState(false);
   const [headRating, setHeadRating] = useState(3);
@@ -3314,36 +3148,6 @@ function CompleteModal({
   const handleComplete = async () => {
     setLoading(true);
     try {
-      if (isDemo) {
-        updateDemo((prev) => ({
-          ...prev,
-          currently: prev.currently.filter((c) => c._id !== item._id),
-          library: [
-            ...prev.library,
-            {
-              _id: `demo_m_${Date.now()}` as Id<"mediaEntries">,
-              title: item.title,
-              type: item.type,
-              headRating: hasRating && ratingSystem === "head_heart" ? headRating : undefined,
-              heartRating: hasRating && ratingSystem === "head_heart" ? heartRating : undefined,
-              rating:
-                hasRating && ratingSystem !== "head_heart" && ratingSystem !== "none"
-                  ? simpleRating
-                  : undefined,
-              ratingSystem: hasRating && ratingSystem !== "none" ? ratingSystem : undefined,
-              dateWatched: new Date(dateWatched).getTime(),
-              startedAt: item.dateStarted,
-              wishlistedAt: item.wishlistedAt,
-              creator: item.creator,
-              notes: notes.trim() || undefined,
-              posterUrl: item.posterUrl,
-            },
-          ],
-        }));
-        onSuccess?.("Finished!");
-        onClose();
-        return;
-      }
       await completeCurrently({
         currentlyItemId: item._id,
         headRating: hasRating && ratingSystem === "head_heart" ? headRating : undefined,
@@ -3458,15 +3262,15 @@ function SettingsModal({
   theme: Theme;
   onThemeToggle: () => void;
   colorTheme: ColorThemeId;
-  onColorThemeChange: (next: ColorThemeId) => void;
+  onColorThemeChange: (next: ColorThemeId | null) => void;
   onOpenImport: () => void;
   onOpenExport: () => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }) {
-  const { isDemo, updateDemo } = useDemo();
   const updateUserSettings = useMutation(api.users.updateUserSettings);
   const [saving, setSaving] = useState(false);
+  const [savingTheme, setSavingTheme] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -3478,14 +3282,6 @@ function SettingsModal({
 
   const handlePickSystem = async (next: RatingSystem) => {
     if (next === ratingSystem || saving) return;
-    if (isDemo) {
-      updateDemo((prev) => ({
-        ...prev,
-        settings: { ...prev.settings, ratingSystem: next },
-      }));
-      onToast("Rating system updated.");
-      return;
-    }
     setSaving(true);
     try {
       await updateUserSettings({ ratingSystem: next });
@@ -3498,21 +3294,18 @@ function SettingsModal({
   };
 
   const handlePickColorTheme = async (next: ColorThemeId) => {
+    if (next === colorTheme || savingTheme) return;
+    setSavingTheme(true);
     onColorThemeChange(next);
-    if (next === colorTheme || saving) return;
-    if (isDemo) {
-      updateDemo((prev) => ({
-        ...prev,
-        settings: { ...prev.settings, colorTheme: next },
-      }));
-      onToast("Colour theme updated.");
-      return;
-    }
     try {
       await updateUserSettings({ colorTheme: next });
       onToast("Colour theme updated.");
     } catch (error) {
+      onColorThemeChange(null);
       console.error("Failed to update colour theme:", error);
+      onToast("Failed to update colour theme.");
+    } finally {
+      setSavingTheme(false);
     }
   };
 
@@ -3571,6 +3364,7 @@ function SettingsModal({
                 <button
                   key={opt.id}
                   type="button"
+                  disabled={savingTheme}
                   className={`color-theme-chip ${colorTheme === opt.id ? "selected" : ""}`}
                   onClick={() => void handlePickColorTheme(opt.id)}
                 >
@@ -3661,6 +3455,7 @@ type ImportedRow =
       heartRating?: number;
       rating?: number;
       ratingSystem?: RatingSystem;
+      isFavorite?: boolean;
     }
   | { status: "wishlist"; title: string; type: MediaType; date: number; startedAt?: number; creator?: string; notes?: string; posterUrl?: string }
   | {
@@ -3698,6 +3493,7 @@ const csvHeaders = [
   "creator",
   "wishlistedAt",
   "startedAt",
+  "isFavorite",
 ] as const;
 const requiredCsvHeaders = csvHeaders.slice(0, 11);
 
@@ -3777,6 +3573,8 @@ function parseCanonicalCsv(text: string): ImportedRow[] {
         rsRaw && ["head_heart", "stars_5", "score_10", "thumbs", "none"].includes(rsRaw)
           ? rsRaw
           : undefined;
+      const favRaw = cell(row, "isFavorite").toLowerCase();
+      const isFavorite = favRaw === "true" || favRaw === "1" ? true : undefined;
       return [{
         status,
         ...common,
@@ -3786,6 +3584,7 @@ function parseCanonicalCsv(text: string): ImportedRow[] {
         heartRating,
         rating,
         ratingSystem,
+        isFavorite,
       }];
     }
     if (status === "currently") {

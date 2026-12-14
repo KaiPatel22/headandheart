@@ -144,9 +144,6 @@ export function getNormalizedScore(entry: MediaEntry, headWeight = 50): number |
   return null;
 }
 
-/**
- * Resizes an uploaded image file to a square-bounded JPEG data URL + Blob for avatar uploads.
- */
 export type HeadHeartEntry = MediaEntry & { headRating: number; heartRating: number };
 
 export function isHeadHeartEntry(e: MediaEntry): e is HeadHeartEntry {
@@ -252,7 +249,8 @@ export function computeJournalStats(entries: MediaEntry[]) {
   const favorites = entries
     .filter((entry) => entry.isFavorite === true)
     .map((entry) => ({ entry, score: getNormalizedScore(entry) }))
-    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.entry.dateWatched - a.entry.dateWatched);
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.entry.dateWatched - a.entry.dateWatched)
+    .slice(0, 5);
 
   const weekKey = (date: Date) => {
     const monday = new Date(date);
@@ -351,6 +349,9 @@ export function computeJournalStats(entries: MediaEntry[]) {
   };
 }
 
+/**
+ * Resizes an uploaded image file to a square-bounded JPEG data URL + Blob for avatar uploads.
+ */
 export function resizeAvatarFile(
   file: File,
   maxSize = 256

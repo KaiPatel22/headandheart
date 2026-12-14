@@ -1706,7 +1706,8 @@ textarea:focus-visible {
     bottom: 0;
     z-index: 220;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     padding: 0.35rem 0.4rem calc(0.35rem + env(safe-area-inset-bottom));
     background: color-mix(in srgb, var(--paper-surface) 95%, transparent);
     backdrop-filter: blur(12px);
