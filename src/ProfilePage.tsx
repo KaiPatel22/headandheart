@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "convex/react";
+import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import {
   DEFAULT_PROFILE_VISIBILITY,
+  PROFILE_PRIVACY_OPTIONS,
   PROFILE_SHOWCASE_OPTIONS,
   computeJournalStats,
   friendlyType,
@@ -12,6 +14,7 @@ import {
   resizeAvatarFile,
   type MediaEntry,
   type MediaType,
+  type ProfilePrivacy,
   type ProfileShowcaseMode,
   type ProfileVisibility,
   type UserSettings,
@@ -27,8 +30,16 @@ import {
 interface ProfilePageProps {
   entries: MediaEntry[];
   settings: UserSettings;
+  friendCount?: number;
+  onOpenFriends?: () => void;
   onBack: () => void;
   onToast: (msg: string) => void;
+  readOnly?: boolean;
+  backLabel?: string;
+  headerAction?: React.ReactNode;
+  /** Viewer may only see the minimal card (enforced server-side; this just renders the notice). */
+  locked?: boolean;
+  lockedMessage?: string;
 }
 
 type ActivitySort =
@@ -216,7 +227,19 @@ function sortFavorites(list: MediaEntry[]) {
     .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.entry.dateWatched - a.entry.dateWatched);
 }
 
-export default function ProfilePage({ entries, settings, onBack, onToast }: ProfilePageProps) {
+export default function ProfilePage({
+  entries,
+  settings,
+  friendCount,
+  onOpenFriends,
+  onBack,
+  onToast,
+  readOnly = false,
+  backLabel = "← Back",
+  headerAction,
+  locked = false,
+  lockedMessage,
+}: ProfilePageProps) {
   const generateUploadUrl = useMutation(api.users.generateUploadUrl);
   const updateUserProfile = useMutation(api.users.updateUserProfile);
   const updateUserSettings = useMutation(api.users.updateUserSettings);
@@ -226,16 +249,20 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
   const savedShowcase: ProfileShowcaseMode = settings.profileShowcase ?? "all";
 
   const [editing, setEditing] = useState(false);
-  const isEditing = editing || !settings.displayName;
+  const isEditing = !readOnly && (editing || !settings.displayName);
   const [activityOpen, setActivityOpen] = useState(false);
   const [activityTypeFilter, setActivityTypeFilter] = useState<"all" | MediaType>("all");
   const [activitySort, setActivitySort] = useState<ActivitySort>("dateNewest");
   const [selectedEntry, setSelectedEntry] = useState<MediaEntry | null>(null);
 
   const [displayName, setDisplayName] = useState(settings.displayName ?? "");
+  const [username, setUsername] = useState(settings.username ?? "");
   const [bio, setBio] = useState(settings.bio ?? "");
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(settings.avatarUrl);
   const [pendingBlob, setPendingBlob] = useState<Blob | null>(null);
+  // Remembers the upload for the current pendingBlob so a failed save (e.g. a
+  // taken username) doesn't upload the same avatar again on retry.
+  const uploadedAvatarRef = useRef<{ blob: Blob; storageId: Id<"_storage"> } | null>(null);
   const [clearAvatar, setClearAvatar] = useState(false);
   const [visibility, setVisibility] = useState<ProfileVisibility>(initialVisibility);
   const [editShowcase, setEditShowcase] = useState<ProfileShowcaseMode>(savedShowcase);
@@ -246,6 +273,9 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
   const [savingShowcase, setSavingShowcase] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [privacy, setPrivacy] = useState<ProfilePrivacy>(settings.profilePrivacy ?? "friends");
+  const [discoverable, setDiscoverable] = useState(settings.discoverable ?? false);
+  const [shareNotes, setShareNotes] = useState(settings.shareNotes ?? false);
 
   const activeShowcase: ProfileShowcaseMode = isEditing
     ? editShowcase
@@ -363,9 +393,13 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
     setSaving(true);
     setError(null);
     try {
+      // The server validates and normalises the handle (and reports why it was rejected).
+      const cleanUsername = username.trim().replace(/^@+/, "");
 
       let avatarStorageId: Id<"_storage"> | undefined;
-      if (pendingBlob) {
+      if (pendingBlob && uploadedAvatarRef.current?.blob === pendingBlob) {
+        avatarStorageId = uploadedAvatarRef.current.storageId;
+      } else if (pendingBlob) {
         const uploadUrl = await generateUploadUrl({});
         const res = await fetch(uploadUrl, {
           method: "POST",
@@ -375,15 +409,20 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
         if (!res.ok) throw new Error("Upload failed");
         const json = (await res.json()) as { storageId: Id<"_storage"> };
         avatarStorageId = json.storageId;
+        uploadedAvatarRef.current = { blob: pendingBlob, storageId: json.storageId };
       }
 
       await updateUserProfile({
         displayName: trimmedName,
+        username: cleanUsername,
         bio: bio.trim(),
         avatarStorageId,
         clearAvatar: clearAvatar && !avatarStorageId ? true : undefined,
         profileShowcase: editShowcase,
         profileVisibility: visibility,
+        profilePrivacy: privacy,
+        discoverable,
+        shareNotes,
       });
 
       setPendingBlob(null);
@@ -392,7 +431,11 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
       onToast("Profile updated.");
     } catch (err) {
       console.error("Failed to save profile:", err);
-      setError("Failed to save profile. Please try again.");
+      setError(
+        err instanceof ConvexError && typeof err.data === "string"
+          ? err.data
+          : "Failed to save profile. Please try again."
+      );
     } finally {
       setSaving(false);
     }
@@ -400,11 +443,15 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
 
   const startEdit = () => {
     setDisplayName(settings.displayName ?? "");
+    setUsername(settings.username ?? "");
     setBio(settings.bio ?? "");
     setAvatarPreview(settings.avatarUrl);
     setPendingBlob(null);
     setClearAvatar(false);
     setVisibility(settings.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY);
+    setPrivacy(settings.profilePrivacy ?? "friends");
+    setDiscoverable(settings.discoverable ?? false);
+    setShareNotes(settings.shareNotes ?? false);
     setEditShowcase(settings.profileShowcase ?? "all");
     setError(null);
     setEditing(true);
@@ -530,15 +577,16 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
     <div className="flex flex-col gap-5 pb-12">
       <section className="page-sheet profile-header-card">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-4xl">Profile</h1>
+          <h1 className="text-4xl">{readOnly ? (settings.displayName || "Profile") : "Profile"}</h1>
           <div className="flex items-center gap-2">
-            {!isEditing && (
+            {headerAction}
+            {!readOnly && !isEditing && (
               <button type="button" onClick={startEdit} className="btn btn-primary btn-sm">
                 Edit profile
               </button>
             )}
             <button type="button" onClick={onBack} className="btn btn-ghost btn-sm">
-              ← Back
+              {backLabel}
             </button>
           </div>
         </div>
@@ -553,9 +601,33 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
               </div>
             )}
             <div className="min-w-0 flex-1 mt-3 sm:mt-0">
-              <h2 className="text-2xl">{settings.displayName || "Set up your name"}</h2>
-              <p className="margin-note mt-1 whitespace-pre-line">
-                {settings.bio || "No bio yet. Click Edit profile to add one."}
+              <div className="flex flex-wrap items-baseline gap-2">
+                <h2 className="text-2xl">{settings.displayName || "Set up your name"}</h2>
+                {settings.username && (
+                  <span className="text-sm opacity-60">@{settings.username}</span>
+                )}
+              </div>
+              {friendCount !== undefined && (
+                <div className="mt-1">
+                  {onOpenFriends ? (
+                    <button
+                      type="button"
+                      className="profile-friend-count-pill"
+                      onClick={onOpenFriends}
+                    >
+                      <strong>{friendCount}</strong>{" "}
+                      <span>{friendCount === 1 ? "friend" : "friends"}</span>
+                    </button>
+                  ) : (
+                    <span className="profile-friend-count-pill is-static">
+                      <strong>{friendCount}</strong>{" "}
+                      <span>{friendCount === 1 ? "friend" : "friends"}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+              <p className="margin-note mt-1.5 whitespace-pre-line">
+                {settings.bio || (readOnly ? "No bio yet." : "No bio yet. Click Edit profile to add one.")}
               </p>
             </div>
           </div>
@@ -604,6 +676,17 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs opacity-75 mb-1">Username (optional, makes it easier for friends to find you)</label>
+              <input
+                type="text"
+                className="input w-full"
+                placeholder="@yourhandle"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
               />
             </div>
 
@@ -680,6 +763,47 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
               </div>
             </div>
 
+            <div>
+              <label className="block text-xs opacity-75 mb-2">Privacy</label>
+              <div className="profile-toggle-grid">
+                <label className="profile-toggle-item">
+                  <span>Who can see my journal</span>
+                  <select
+                    className="select"
+                    aria-label="Who can see my journal"
+                    value={privacy}
+                    onChange={(e) => setPrivacy(e.target.value as ProfilePrivacy)}
+                  >
+                    {PROFILE_PRIVACY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="profile-toggle-item">
+                  <span>Let people find me by name</span>
+                  <input
+                    type="checkbox"
+                    checked={discoverable}
+                    onChange={(e) => setDiscoverable(e.target.checked)}
+                  />
+                </label>
+                <label className="profile-toggle-item">
+                  <span>Show my notes to viewers</span>
+                  <input
+                    type="checkbox"
+                    checked={shareNotes}
+                    onChange={(e) => setShareNotes(e.target.checked)}
+                  />
+                </label>
+              </div>
+              <p className="text-xs opacity-60 mt-1.5">
+                People who can't see your journal only see your name, @username, bio and photo.
+                Anyone can still find you by your exact @username.
+              </p>
+            </div>
+
             {error && <div className="error-banner">{error}</div>}
 
             <div className="flex justify-end gap-2">
@@ -701,25 +825,35 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
         )}
       </section>
 
-      {activeVisibility.showTopMovies && (
+      {locked && (
+        <section className="page-sheet almanac-section">
+          <p className="margin-note">
+            🔒 {lockedMessage ?? "This journal is only visible to friends."}
+          </p>
+        </section>
+      )}
+
+      {!locked && activeVisibility.showTopMovies && (
         <section className="page-sheet almanac-section">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h2 className="stats-section-title" style={{ marginBottom: 0 }}>
               {showcaseOption.heading}
             </h2>
-            <select
-              className="select lb-sort-select"
-              aria-label="Showcase mode"
-              value={activeShowcase}
-              disabled={savingShowcase}
-              onChange={(e) => void handleQuickShowcaseChange(e.target.value as ProfileShowcaseMode)}
-            >
-              {PROFILE_SHOWCASE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            {!readOnly && (
+              <select
+                className="select lb-sort-select"
+                aria-label="Showcase mode"
+                value={activeShowcase}
+                disabled={savingShowcase}
+                onChange={(e) => void handleQuickShowcaseChange(e.target.value as ProfileShowcaseMode)}
+              >
+                {PROFILE_SHOWCASE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           {showcaseItems.length === 0 ? (
             <p className="margin-note">
@@ -807,6 +941,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
       )}
 
       {/* Recent Activity at the bottom of the Profile page */}
+      {!locked && (
       <section className="page-sheet almanac-section">
         <div className="flex items-baseline justify-between gap-3 mb-4">
           <h2 className="stats-section-title" style={{ marginBottom: 0 }}>
@@ -862,6 +997,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
           </div>
         )}
       </section>
+      )}
 
       {selectedEntry && (
         <ProfileEntryModal

@@ -1,5 +1,6 @@
-import { v } from "convex/values";
-import { query, mutation } from "./_generated/server";
+import { ConvexError, v } from "convex/values";
+import { query, mutation, type QueryCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 
 export const ratingSystemValidator = v.union(
@@ -31,6 +32,12 @@ export const profileShowcaseValidator = v.union(
   v.literal("tvshow"),
   v.literal("videogame"),
   v.literal("boardgame")
+);
+
+export const profilePrivacyValidator = v.union(
+  v.literal("private"),
+  v.literal("friends"),
+  v.literal("public")
 );
 
 const profileVisibilityValidator = v.object({
@@ -90,6 +97,10 @@ export const getUserSettings = query({
       ratingSystem: existing?.ratingSystem ?? ("head_heart" as const),
       colorTheme: existing?.colorTheme ?? "rose",
       displayName: existing?.displayName,
+      username: existing?.username,
+      profilePrivacy: existing?.profilePrivacy ?? ("friends" as const),
+      discoverable: existing?.discoverable ?? false,
+      shareNotes: existing?.shareNotes ?? false,
       bio: existing?.bio,
       avatarUrl,
       profileShowcase: existing?.profileShowcase ?? ("all" as const),
@@ -133,28 +144,84 @@ export const updateUserSettings = mutation({
   },
 });
 
-/** Updates the current user's profile info (name, bio, avatar, showcase mode, and section visibility). */
+const USERNAME_MIN = 3;
+const USERNAME_MAX = 24;
+const USERNAME_RE = /^[a-z0-9_.-]+$/;
+const SEARCH_MIN_CHARS = 2;
+const SEARCH_LIMIT = 12;
+
+/**
+ * Normalises and validates a username. Returns undefined for an empty input
+ * (clears the handle) and throws a user-facing ConvexError for invalid input.
+ */
+function validateUsername(raw: string): string | undefined {
+  const cleaned = raw.trim().toLowerCase().replace(/^@+/, "");
+  if (!cleaned) return undefined;
+  if (!USERNAME_RE.test(cleaned)) {
+    throw new ConvexError(
+      "Usernames can only contain letters, numbers, underscores, dots and hyphens."
+    );
+  }
+  if (cleaned.length < USERNAME_MIN || cleaned.length > USERNAME_MAX) {
+    throw new ConvexError(
+      `Usernames must be between ${USERNAME_MIN} and ${USERNAME_MAX} characters.`
+    );
+  }
+  return cleaned;
+}
+
+/** Updates the current user's profile info (name, handle, bio, avatar, showcase, visibility and privacy). */
 export const updateUserProfile = mutation({
   args: {
     displayName: v.string(),
+    username: v.optional(v.string()),
     bio: v.optional(v.string()),
     avatarStorageId: v.optional(v.id("_storage")),
     clearAvatar: v.optional(v.boolean()),
     profileShowcase: v.optional(profileShowcaseValidator),
     profileVisibility: v.optional(profileVisibilityValidator),
+    profilePrivacy: v.optional(profilePrivacyValidator),
+    discoverable: v.optional(v.boolean()),
+    shareNotes: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const trimmedName = args.displayName.trim();
-    if (!trimmedName) throw new Error("Display name is required");
+    if (!trimmedName) throw new ConvexError("Name is required.");
 
     const existing = await ctx.db
       .query("userSettings")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .first();
 
+    // Re-saving an unchanged (possibly legacy) handle skips the new rules so it
+    // never blocks unrelated edits like bio or privacy.
+    const rawUsername = args.username?.trim().toLowerCase().replace(/^@+/, "");
+    const normalizedUsername =
+      args.username === undefined
+        ? undefined
+        : rawUsername && rawUsername === existing?.username
+        ? rawUsername
+        : validateUsername(args.username);
+
+    if (normalizedUsername && normalizedUsername !== existing?.username) {
+      const taken = await ctx.db
+        .query("userSettings")
+        .withIndex("by_username", (q) => q.eq("username", normalizedUsername))
+        .first();
+      if (taken && taken.userId !== userId) {
+        throw new ConvexError("That username is already taken.");
+      }
+    }
+
     const trimmedBio = args.bio !== undefined ? args.bio.trim() || undefined : existing?.bio;
+    const nextUsername = args.username !== undefined ? normalizedUsername : existing?.username;
+    const privacy = {
+      profilePrivacy: args.profilePrivacy ?? existing?.profilePrivacy,
+      discoverable: args.discoverable ?? existing?.discoverable,
+      shareNotes: args.shareNotes ?? existing?.shareNotes,
+    };
 
     if (existing) {
       if ((args.clearAvatar || args.avatarStorageId) && existing.avatarStorageId && existing.avatarStorageId !== args.avatarStorageId) {
@@ -166,23 +233,411 @@ export const updateUserProfile = mutation({
       }
       await ctx.db.patch("userSettings", existing._id, {
         displayName: trimmedName,
+        username: nextUsername,
         bio: trimmedBio,
         avatarStorageId: args.clearAvatar
           ? undefined
           : args.avatarStorageId ?? existing.avatarStorageId,
         profileShowcase: args.profileShowcase ?? existing.profileShowcase ?? "all",
         profileVisibility: args.profileVisibility ?? existing.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
+        ...privacy,
       });
     } else {
       await ctx.db.insert("userSettings", {
         userId,
         ratingSystem: "head_heart",
         displayName: trimmedName,
+        username: nextUsername,
         bio: trimmedBio,
         avatarStorageId: args.clearAvatar ? undefined : args.avatarStorageId,
         profileShowcase: args.profileShowcase ?? "all",
         profileVisibility: args.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
+        ...privacy,
       });
     }
+  },
+});
+
+/**
+ * Lightweight public card for list/search rows: name, handle, bio and avatar
+ * only. Deliberately does not read the user's mediaEntries.
+ */
+async function buildUserSummary(
+  ctx: QueryCtx,
+  targetUserId: Id<"users">,
+  settings?: Doc<"userSettings"> | null
+) {
+  const s =
+    settings !== undefined
+      ? settings
+      : await ctx.db
+          .query("userSettings")
+          .withIndex("by_user", (q) => q.eq("userId", targetUserId))
+          .first();
+  const avatarUrl = s?.avatarStorageId
+    ? (await ctx.storage.getUrl(s.avatarStorageId)) ?? undefined
+    : undefined;
+  return {
+    userId: targetUserId,
+    displayName: s?.displayName ?? "Journaler",
+    username: s?.username,
+    bio: s?.bio,
+    avatarUrl,
+  };
+}
+
+async function getFriendshipRows(ctx: QueryCtx, userId: Id<"users">) {
+  return await Promise.all([
+    ctx.db
+      .query("friendships")
+      .withIndex("by_requester", (q) => q.eq("requesterId", userId))
+      .collect(),
+    ctx.db
+      .query("friendships")
+      .withIndex("by_addressee", (q) => q.eq("addresseeId", userId))
+      .collect(),
+  ]);
+}
+
+/** Returns accepted friends, incoming requests, and outgoing requests for the signed-in user. */
+export const getFriendsData = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) {
+      return { friends: [], incomingRequests: [], outgoingRequests: [] };
+    }
+
+    const [asRequester, asAddressee] = await getFriendshipRows(ctx, userId);
+
+    const [fromRequester, fromAddressee] = await Promise.all([
+      Promise.all(
+        asRequester.map(async (f) => ({
+          f,
+          summary: await buildUserSummary(ctx, f.addresseeId),
+        }))
+      ),
+      Promise.all(
+        asAddressee.map(async (f) => ({
+          f,
+          summary: await buildUserSummary(ctx, f.requesterId),
+        }))
+      ),
+    ]);
+
+    type Row = Awaited<ReturnType<typeof buildUserSummary>> & {
+      friendshipId: Id<"friendships">;
+    };
+    const friends: Row[] = [];
+    const incomingRequests: Row[] = [];
+    const outgoingRequests: Row[] = [];
+
+    for (const { f, summary } of fromRequester) {
+      const row = { friendshipId: f._id, ...summary };
+      if (f.status === "accepted") friends.push(row);
+      else outgoingRequests.push(row);
+    }
+    for (const { f, summary } of fromAddressee) {
+      const row = { friendshipId: f._id, ...summary };
+      if (f.status === "accepted") friends.push(row);
+      else incomingRequests.push(row);
+    }
+
+    return { friends, incomingRequests, outgoingRequests };
+  },
+});
+
+/** Cheap friend count for the signed-in user (used by the Profile header). */
+export const getMyFriendCount = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return 0;
+    const [asRequester, asAddressee] = await getFriendshipRows(ctx, userId);
+    return (
+      asRequester.filter((f) => f.status === "accepted").length +
+      asAddressee.filter((f) => f.status === "accepted").length
+    );
+  },
+});
+
+/**
+ * Searches for other users.
+ * - An exact @username match is always returned (so people can share their
+ *   handle with friends even when they are not discoverable).
+ * - Name and username-prefix matches only include users who opted in via
+ *   `discoverable`.
+ * Uses indexes only; never scans the whole userSettings table.
+ */
+export const searchUsers = query({
+  args: {
+    query: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+
+    const raw = args.query.trim().toLowerCase();
+    const needle = raw.replace(/^@+/, "");
+    if (needle.length < SEARCH_MIN_CHARS) return [];
+
+    const [exact, handlePrefix, nameMatches, [asRequester, asAddressee]] = await Promise.all([
+      ctx.db
+        .query("userSettings")
+        .withIndex("by_username", (q) => q.eq("username", needle))
+        .first(),
+      ctx.db
+        .query("userSettings")
+        .withIndex("by_discoverable_username", (q) =>
+          q
+            .eq("discoverable", true)
+            .gte("username", needle)
+            .lt("username", needle + "\uffff")
+        )
+        .take(SEARCH_LIMIT),
+      raw.startsWith("@")
+        ? Promise.resolve([] as Doc<"userSettings">[])
+        : ctx.db
+            .query("userSettings")
+            .withSearchIndex("search_display_name", (q) =>
+              q.search("displayName", needle).eq("discoverable", true)
+            )
+            .take(SEARCH_LIMIT),
+      getFriendshipRows(ctx, userId),
+    ]);
+
+    const relationMap = new Map<
+      string,
+      { status: "accepted" | "pending_outgoing" | "pending_incoming"; friendshipId: Id<"friendships"> }
+    >();
+    for (const f of asRequester) {
+      relationMap.set(f.addresseeId, {
+        status: f.status === "accepted" ? "accepted" : "pending_outgoing",
+        friendshipId: f._id,
+      });
+    }
+    for (const f of asAddressee) {
+      relationMap.set(f.requesterId, {
+        status: f.status === "accepted" ? "accepted" : "pending_incoming",
+        friendshipId: f._id,
+      });
+    }
+
+    const seen = new Set<string>();
+    const matches: Doc<"userSettings">[] = [];
+    for (const s of [...(exact ? [exact] : []), ...handlePrefix, ...nameMatches]) {
+      if (s.userId === userId || seen.has(s.userId)) continue;
+      seen.add(s.userId);
+      matches.push(s);
+      if (matches.length >= SEARCH_LIMIT) break;
+    }
+
+    return await Promise.all(
+      matches.map(async (s) => {
+        const summary = await buildUserSummary(ctx, s.userId, s);
+        const rel = relationMap.get(s.userId);
+        return {
+          ...summary,
+          relation: rel?.status ?? ("none" as const),
+          friendshipId: rel?.friendshipId,
+        };
+      })
+    );
+  },
+});
+
+/** Sends a friend request to another user (auto-accepts if an incoming request already exists). */
+export const sendFriendRequest = mutation({
+  args: {
+    targetUserId: v.id("users"),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    if (args.targetUserId === userId) throw new ConvexError("You can't add yourself.");
+
+    const target = await ctx.db.get("users", args.targetUserId);
+    if (!target) throw new ConvexError("That user no longer exists.");
+
+    const existingOut = await ctx.db
+      .query("friendships")
+      .withIndex("by_pair", (q) =>
+        q.eq("requesterId", userId).eq("addresseeId", args.targetUserId)
+      )
+      .first();
+    if (existingOut) return existingOut._id;
+
+    const existingIn = await ctx.db
+      .query("friendships")
+      .withIndex("by_pair", (q) =>
+        q.eq("requesterId", args.targetUserId).eq("addresseeId", userId)
+      )
+      .first();
+    if (existingIn) {
+      if (existingIn.status === "pending") {
+        await ctx.db.patch("friendships", existingIn._id, { status: "accepted" });
+      }
+      return existingIn._id;
+    }
+
+    return await ctx.db.insert("friendships", {
+      requesterId: userId,
+      addresseeId: args.targetUserId,
+      status: "pending",
+      createdAt: Date.now(),
+    });
+  },
+});
+
+/** Accepts or declines an incoming friend request. */
+export const respondToFriendRequest = mutation({
+  args: {
+    friendshipId: v.id("friendships"),
+    accept: v.boolean(),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const row = await ctx.db.get("friendships", args.friendshipId);
+    if (!row) throw new ConvexError("Friend request not found.");
+    if (row.addresseeId !== userId) throw new Error("Not authorized");
+
+    if (args.accept) {
+      await ctx.db.patch("friendships", args.friendshipId, { status: "accepted" });
+    } else {
+      await ctx.db.delete("friendships", args.friendshipId);
+    }
+  },
+});
+
+/** Removes a friend or cancels an outgoing friend request. */
+export const removeFriend = mutation({
+  args: {
+    friendshipId: v.id("friendships"),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const row = await ctx.db.get("friendships", args.friendshipId);
+    if (!row) throw new ConvexError("Friendship not found.");
+    if (row.requesterId !== userId && row.addresseeId !== userId) {
+      throw new Error("Not authorized");
+    }
+    await ctx.db.delete("friendships", args.friendshipId);
+  },
+});
+
+const HIDDEN_VISIBILITY = {
+  showTopMovies: false,
+  showJournalStats: false,
+  showContributionGraph: false,
+  showHeatmapAndScatter: false,
+};
+
+/**
+ * Loads another user's profile, gated server-side by their privacy setting:
+ * - "public": any signed-in user sees the full profile
+ * - "friends" (default): only accepted friends see the full profile
+ * - "private": nobody else sees the full profile
+ * Viewers without access only get a minimal card (name, handle, bio, avatar,
+ * friend count) and an empty library. Personal notes are stripped unless the
+ * owner enabled `shareNotes`, and favourite flags are stripped when the Top 5
+ * section is hidden.
+ */
+export const getPublicProfile = query({
+  args: {
+    targetUserId: v.id("users"),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+
+    const [settings, outRel, inRel, [targetAsReq, targetAsAdd]] = await Promise.all([
+      ctx.db
+        .query("userSettings")
+        .withIndex("by_user", (q) => q.eq("userId", args.targetUserId))
+        .first(),
+      ctx.db
+        .query("friendships")
+        .withIndex("by_pair", (q) =>
+          q.eq("requesterId", userId).eq("addresseeId", args.targetUserId)
+        )
+        .first(),
+      ctx.db
+        .query("friendships")
+        .withIndex("by_pair", (q) =>
+          q.eq("requesterId", args.targetUserId).eq("addresseeId", userId)
+        )
+        .first(),
+      getFriendshipRows(ctx, args.targetUserId),
+    ]);
+
+    if (!settings) return null;
+
+    const friendCount =
+      targetAsReq.filter((f) => f.status === "accepted").length +
+      targetAsAdd.filter((f) => f.status === "accepted").length;
+
+    const avatarUrl = settings.avatarStorageId
+      ? (await ctx.storage.getUrl(settings.avatarStorageId)) ?? undefined
+      : undefined;
+
+    let relation: "none" | "accepted" | "pending_outgoing" | "pending_incoming" = "none";
+    let friendshipId: Id<"friendships"> | undefined;
+    if (outRel) {
+      relation = outRel.status === "accepted" ? "accepted" : "pending_outgoing";
+      friendshipId = outRel._id;
+    } else if (inRel) {
+      relation = inRel.status === "accepted" ? "accepted" : "pending_incoming";
+      friendshipId = inRel._id;
+    }
+
+    const privacy = settings.profilePrivacy ?? "friends";
+    const canViewFull =
+      privacy === "public" || (privacy === "friends" && relation === "accepted");
+
+    const visibility = settings.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY;
+    const shareNotes = settings.shareNotes ?? false;
+
+    const library = canViewFull
+      ? (
+          await ctx.db
+            .query("mediaEntries")
+            .withIndex("by_user", (q) => q.eq("userId", args.targetUserId))
+            .collect()
+        ).map((e) => ({
+          _id: e._id,
+          title: e.title,
+          type: e.type,
+          headRating: e.headRating,
+          heartRating: e.heartRating,
+          rating: e.rating,
+          ratingSystem: e.ratingSystem,
+          dateWatched: e.dateWatched,
+          creator: e.creator,
+          posterUrl: e.posterUrl,
+          notes: shareNotes ? e.notes : undefined,
+          isFavorite: visibility.showTopMovies ? e.isFavorite : undefined,
+        }))
+      : [];
+
+    return {
+      userId: args.targetUserId,
+      canViewFull,
+      privacy,
+      settings: {
+        ratingSystem: settings.ratingSystem,
+        displayName: settings.displayName ?? "Journaler",
+        username: settings.username,
+        bio: settings.bio,
+        avatarUrl,
+        profileShowcase: settings.profileShowcase ?? ("all" as const),
+        profileVisibility: canViewFull ? visibility : HIDDEN_VISIBILITY,
+      },
+      library,
+      relation,
+      friendshipId,
+      friendCount,
+    };
   },
 });

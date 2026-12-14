@@ -63,10 +63,51 @@ export interface UserSettings {
   ratingSystem: RatingSystem;
   colorTheme?: string;
   displayName?: string;
+  username?: string;
+  profilePrivacy?: ProfilePrivacy;
+  discoverable?: boolean;
+  shareNotes?: boolean;
   bio?: string;
   avatarUrl?: string;
   profileShowcase?: ProfileShowcaseMode;
   profileVisibility?: ProfileVisibility;
+}
+
+/** Who can open a user's full profile: only them, accepted friends, or any signed-in user. */
+export type ProfilePrivacy = "private" | "friends" | "public";
+
+export const PROFILE_PRIVACY_OPTIONS: { value: ProfilePrivacy; label: string }[] = [
+  { value: "friends", label: "Friends only" },
+  { value: "public", label: "Everyone" },
+  { value: "private", label: "Only me" },
+];
+
+export type FriendRelation =
+  | "none"
+  | "accepted"
+  | "pending_outgoing"
+  | "pending_incoming";
+
+export interface FriendSummary {
+  userId: string;
+  friendshipId?: string;
+  displayName: string;
+  username?: string;
+  bio?: string;
+  avatarUrl?: string;
+  relation?: FriendRelation;
+}
+
+export interface PublicProfileData {
+  userId: string;
+  /** False when the viewer may only see the minimal card (name, handle, bio, avatar). */
+  canViewFull: boolean;
+  privacy: ProfilePrivacy;
+  settings: UserSettings;
+  library: MediaEntry[];
+  relation: FriendRelation;
+  friendshipId?: string;
+  friendCount?: number;
 }
 
 export interface MediaEntry {
