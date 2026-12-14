@@ -364,7 +364,7 @@ function useTheme() {
 }
 
 function useColorTheme(workspaceColorTheme?: string) {
-  const [fallbackTheme] = useState<ColorThemeId>(() => {
+  const [fallbackTheme, setFallbackTheme] = useState<ColorThemeId>(() => {
     const attr = document.documentElement.dataset.accent;
     if (attr && COLOR_THEMES.some((t) => t.id === attr)) return attr as ColorThemeId;
     try {
@@ -398,20 +398,30 @@ function useColorTheme(workspaceColorTheme?: string) {
     [workspaceColorTheme]
   );
 
+  const resetColorTheme = useCallback(() => {
+    setFallbackTheme("rose");
+    setOptimistic(null);
+  }, []);
+
   useEffect(() => {
     if (effectiveColorTheme === "rose") {
       delete document.documentElement.dataset.accent;
+      try {
+        localStorage.removeItem(COLOR_THEME_STORAGE_KEY);
+      } catch {
+        /* ignore */
+      }
     } else {
       document.documentElement.dataset.accent = effectiveColorTheme;
-    }
-    try {
-      localStorage.setItem(COLOR_THEME_STORAGE_KEY, effectiveColorTheme);
-    } catch {
-      /* ignore */
+      try {
+        localStorage.setItem(COLOR_THEME_STORAGE_KEY, effectiveColorTheme);
+      } catch {
+        /* ignore */
+      }
     }
   }, [effectiveColorTheme]);
 
-  return [effectiveColorTheme, setOptimisticColorTheme] as const;
+  return [effectiveColorTheme, setOptimisticColorTheme, resetColorTheme] as const;
 }
 
 function LoadingSkeleton() {
@@ -516,7 +526,9 @@ export default function App() {
     isAuthenticated ? {} : "skip"
   ) as WorkspaceData | null | undefined;
 
-  const [colorTheme, setColorTheme] = useColorTheme(liveWorkspace?.settings.colorTheme);
+  const [colorTheme, setColorTheme, resetColorTheme] = useColorTheme(
+    liveWorkspace?.settings.colorTheme
+  );
 
   const updateUserSettings = useMutation(api.users.updateUserSettings);
   const updateUserProfile = useMutation(api.users.updateUserProfile);
@@ -619,11 +631,14 @@ export default function App() {
         /* ignore */
       }
     };
-    void applyProfile().catch((err) => {
-      applyingPendingProfileRef.current = false;
-      console.error("Failed to apply sign-up profile:", err);
-      setToast("Could not save sign-up profile.");
-    });
+    void applyProfile()
+      .catch((err) => {
+        console.error("Failed to apply sign-up profile:", err);
+        setToast("Could not save sign-up profile.");
+      })
+      .finally(() => {
+        applyingPendingProfileRef.current = false;
+      });
   }, [isAuthenticated, liveWorkspace, generateUploadUrl, updateUserProfile]);
 
   // Auto-dismiss toasts
@@ -669,6 +684,11 @@ export default function App() {
         onOpenSettings={() => setShowSettings(true)}
         onOpenImport={() => setShowImport(true)}
         onOpenExport={() => setShowExport(true)}
+        onSignOut={() => {
+          clearAllCaches();
+          resetColorTheme();
+          setCachedWorkspaceState(null);
+        }}
       />
 
       <main className="app-main">
@@ -852,6 +872,7 @@ function Header({
   onOpenSettings,
   onOpenImport,
   onOpenExport,
+  onSignOut,
 }: {
   route: RoutePath;
   onNavigate: (path: RoutePath) => void;
@@ -867,6 +888,7 @@ function Header({
   onOpenSettings: () => void;
   onOpenImport: () => void;
   onOpenExport: () => void;
+  onSignOut: () => void;
 }) {
   const { signOut } = useAuthActions();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1072,7 +1094,7 @@ function Header({
                     type="button"
                     className="dropdown-item"
                     onClick={() => {
-                      clearAllCaches();
+                      onSignOut();
                       void signOut();
                       setMenuOpen(false);
                     }}
