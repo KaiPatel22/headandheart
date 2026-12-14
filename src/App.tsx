@@ -1841,7 +1841,6 @@ function MediaCard({
   readOnly?: boolean;
 }) {
   const promoteToCurrently = useMutation(api.currently.promoteToCurrently);
-  const toggleFavorite = useMutation(api.mediaEntries.toggleFavorite);
 
   const [busy, setBusy] = useState(false);
 
@@ -1896,25 +1895,8 @@ function MediaCard({
           </div>
 
           {/* Status tag & 1-click transition: top-right on desktop, below card content on mobile */}
-          {(showStatusBadge || hasQuickTransition || (entry && !readOnly)) && (
+          {(showStatusBadge || hasQuickTransition) && (
             <div className="entry-controls" onClick={(e) => e.stopPropagation()}>
-              {entry && !readOnly && (
-                <button
-                  type="button"
-                  className={`fav-btn ${entry.isFavorite ? "is-fav" : ""}`}
-                  aria-label={entry.isFavorite ? "Remove from favourites" : "Mark as favourite"}
-                  title={entry.isFavorite ? "Remove from favourites" : "Mark as favourite"}
-                  onClick={() => {
-                    const next = !entry.isFavorite;
-                    void toggleFavorite({
-                      id: entry._id,
-                      isFavorite: next,
-                    });
-                  }}
-                >
-                  <span>{entry.isFavorite ? "★" : "☆"}</span>
-                </button>
-              )}
               {showStatusBadge && (
                 <span className={`status-tag status-tag-${item.status}`}>
                   {statusLabel(item.status)}
