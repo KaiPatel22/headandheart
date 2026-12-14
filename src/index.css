@@ -2928,3 +2928,59 @@ textarea:focus-visible {
   border-color: var(--app-border);
   color: var(--app-text);
 }
+
+/* Universal Import Modal */
+.import-dropzone {
+  border: 1.5px dashed var(--app-border);
+  border-radius: 0.75rem;
+  padding: 1.15rem 1rem;
+  text-align: center;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--paper-raised) 65%, transparent);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.import-dropzone:hover,
+.import-dropzone.is-dragging {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--paper-raised));
+}
+
+.import-source-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem;
+  margin-top: 0.65rem;
+}
+
+.import-source-pill {
+  font-size: 0.72rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  color: var(--app-muted);
+  background: var(--paper-raised);
+}
+
+.import-summary-card {
+  border: 1px solid var(--app-border);
+  border-radius: 0.65rem;
+  padding: 0.75rem 0.85rem;
+  background: color-mix(in srgb, var(--paper-raised) 70%, transparent);
+}
+
+.import-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+  font-size: 0.82rem;
+}
+
+.import-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tape);
+  overflow: hidden;
+}
