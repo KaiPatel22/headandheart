@@ -45,6 +45,7 @@ export default defineSchema({
         ratingSystem: ratingSystemValidator,
         colorTheme: v.optional(colorThemeValidator),
         displayName: v.optional(v.string()),
+        username: v.optional(v.string()),
         bio: v.optional(v.string()),
         avatarStorageId: v.optional(v.id("_storage")),
         profileShowcase: v.optional(profileShowcaseValidator),
@@ -56,7 +57,20 @@ export default defineSchema({
                 showHeatmapAndScatter: v.boolean(),
             })
         ),
-    }).index("by_user", ["userId"]),
+    })
+        .index("by_user", ["userId"])
+        .index("by_username", ["username"]),
+
+    // Friend relationships (pending requests and accepted friendships)
+    friendships: defineTable({
+        requesterId: v.id("users"),
+        addresseeId: v.id("users"),
+        status: v.union(v.literal("pending"), v.literal("accepted")),
+        createdAt: v.number(),
+    })
+        .index("by_requester", ["requesterId"])
+        .index("by_addressee", ["addresseeId"])
+        .index("by_pair", ["requesterId", "addresseeId"]),
 
     // Media entries for rating movies, books, TV shows, video games, board games
     mediaEntries: defineTable({

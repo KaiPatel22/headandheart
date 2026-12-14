@@ -2830,3 +2830,106 @@ textarea:focus-visible {
   color: var(--color-primary);
   font-size: 0.76rem;
 }
+
+/* =========================================================
+   Friends Page
+   ========================================================= */
+.friends-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.friend-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--app-border);
+  background: var(--paper-raised);
+}
+
+.friend-row-main {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.friend-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.friend-avatar {
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 2px solid var(--color-primary);
+  flex-shrink: 0;
+}
+
+.friend-avatar-placeholder {
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-hand);
+  font-size: 1.15rem;
+  background: color-mix(in srgb, var(--color-primary) 18%, var(--paper-surface));
+  color: var(--color-primary);
+  border: 1px solid var(--app-border);
+  flex-shrink: 0;
+}
+
+.friend-bio-snippet {
+  margin: 0.1rem 0 0;
+  font-size: 0.85rem;
+  color: var(--app-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-friend-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  background: var(--paper-raised);
+  color: var(--app-text);
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.profile-friend-count-pill:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.profile-friend-count-pill.is-static {
+  cursor: default;
+}
+
+.profile-friend-count-pill.is-static:hover {
+  border-color: var(--app-border);
+  color: var(--app-text);
+}

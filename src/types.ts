@@ -63,10 +63,37 @@ export interface UserSettings {
   ratingSystem: RatingSystem;
   colorTheme?: string;
   displayName?: string;
+  username?: string;
   bio?: string;
   avatarUrl?: string;
   profileShowcase?: ProfileShowcaseMode;
   profileVisibility?: ProfileVisibility;
+}
+
+export type FriendRelation =
+  | "none"
+  | "accepted"
+  | "pending_outgoing"
+  | "pending_incoming";
+
+export interface FriendSummary {
+  userId: string;
+  friendshipId?: string;
+  displayName: string;
+  username?: string;
+  bio?: string;
+  avatarUrl?: string;
+  entryCount: number;
+  relation?: FriendRelation;
+}
+
+export interface PublicProfileData {
+  userId: string;
+  settings: UserSettings;
+  library: MediaEntry[];
+  relation: FriendRelation;
+  friendshipId?: string;
+  friendCount?: number;
 }
 
 export interface MediaEntry {

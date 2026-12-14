@@ -66,6 +66,7 @@ export const getWorkspaceData = query({
                 ratingSystem: settingsDoc?.ratingSystem ?? ("head_heart" as const),
                 colorTheme: settingsDoc?.colorTheme ?? "rose",
                 displayName: settingsDoc?.displayName,
+                username: settingsDoc?.username,
                 bio: settingsDoc?.bio,
                 avatarUrl,
                 profileShowcase: settingsDoc?.profileShowcase ?? ("all" as const),

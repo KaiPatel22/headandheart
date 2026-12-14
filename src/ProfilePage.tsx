@@ -27,8 +27,13 @@ import {
 interface ProfilePageProps {
   entries: MediaEntry[];
   settings: UserSettings;
+  friendCount?: number;
+  onOpenFriends?: () => void;
   onBack: () => void;
   onToast: (msg: string) => void;
+  readOnly?: boolean;
+  backLabel?: string;
+  headerAction?: React.ReactNode;
 }
 
 type ActivitySort =
@@ -216,7 +221,17 @@ function sortFavorites(list: MediaEntry[]) {
     .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.entry.dateWatched - a.entry.dateWatched);
 }
 
-export default function ProfilePage({ entries, settings, onBack, onToast }: ProfilePageProps) {
+export default function ProfilePage({
+  entries,
+  settings,
+  friendCount,
+  onOpenFriends,
+  onBack,
+  onToast,
+  readOnly = false,
+  backLabel = "← Back",
+  headerAction,
+}: ProfilePageProps) {
   const generateUploadUrl = useMutation(api.users.generateUploadUrl);
   const updateUserProfile = useMutation(api.users.updateUserProfile);
   const updateUserSettings = useMutation(api.users.updateUserSettings);
@@ -226,13 +241,14 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
   const savedShowcase: ProfileShowcaseMode = settings.profileShowcase ?? "all";
 
   const [editing, setEditing] = useState(false);
-  const isEditing = editing || !settings.displayName;
+  const isEditing = !readOnly && (editing || !settings.displayName);
   const [activityOpen, setActivityOpen] = useState(false);
   const [activityTypeFilter, setActivityTypeFilter] = useState<"all" | MediaType>("all");
   const [activitySort, setActivitySort] = useState<ActivitySort>("dateNewest");
   const [selectedEntry, setSelectedEntry] = useState<MediaEntry | null>(null);
 
   const [displayName, setDisplayName] = useState(settings.displayName ?? "");
+  const [username, setUsername] = useState(settings.username ?? "");
   const [bio, setBio] = useState(settings.bio ?? "");
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(settings.avatarUrl);
   const [pendingBlob, setPendingBlob] = useState<Blob | null>(null);
@@ -363,6 +379,8 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
     setSaving(true);
     setError(null);
     try {
+      const cleanUsername =
+        username.trim().toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_.-]/g, "") || undefined;
 
       let avatarStorageId: Id<"_storage"> | undefined;
       if (pendingBlob) {
@@ -379,6 +397,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
 
       await updateUserProfile({
         displayName: trimmedName,
+        username: cleanUsername ?? "",
         bio: bio.trim(),
         avatarStorageId,
         clearAvatar: clearAvatar && !avatarStorageId ? true : undefined,
@@ -400,6 +419,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
 
   const startEdit = () => {
     setDisplayName(settings.displayName ?? "");
+    setUsername(settings.username ?? "");
     setBio(settings.bio ?? "");
     setAvatarPreview(settings.avatarUrl);
     setPendingBlob(null);
@@ -530,15 +550,16 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
     <div className="flex flex-col gap-5 pb-12">
       <section className="page-sheet profile-header-card">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-4xl">Profile</h1>
+          <h1 className="text-4xl">{readOnly ? (settings.displayName || "Profile") : "Profile"}</h1>
           <div className="flex items-center gap-2">
-            {!isEditing && (
+            {headerAction}
+            {!readOnly && !isEditing && (
               <button type="button" onClick={startEdit} className="btn btn-primary btn-sm">
                 Edit profile
               </button>
             )}
             <button type="button" onClick={onBack} className="btn btn-ghost btn-sm">
-              ← Back
+              {backLabel}
             </button>
           </div>
         </div>
@@ -553,9 +574,33 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
               </div>
             )}
             <div className="min-w-0 flex-1 mt-3 sm:mt-0">
-              <h2 className="text-2xl">{settings.displayName || "Set up your name"}</h2>
-              <p className="margin-note mt-1 whitespace-pre-line">
-                {settings.bio || "No bio yet. Click Edit profile to add one."}
+              <div className="flex flex-wrap items-baseline gap-2">
+                <h2 className="text-2xl">{settings.displayName || "Set up your name"}</h2>
+                {settings.username && (
+                  <span className="text-sm opacity-60">@{settings.username}</span>
+                )}
+              </div>
+              {friendCount !== undefined && (
+                <div className="mt-1">
+                  {onOpenFriends ? (
+                    <button
+                      type="button"
+                      className="profile-friend-count-pill"
+                      onClick={onOpenFriends}
+                    >
+                      <strong>{friendCount}</strong>{" "}
+                      <span>{friendCount === 1 ? "friend" : "friends"}</span>
+                    </button>
+                  ) : (
+                    <span className="profile-friend-count-pill is-static">
+                      <strong>{friendCount}</strong>{" "}
+                      <span>{friendCount === 1 ? "friend" : "friends"}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+              <p className="margin-note mt-1.5 whitespace-pre-line">
+                {settings.bio || (readOnly ? "No bio yet." : "No bio yet. Click Edit profile to add one.")}
               </p>
             </div>
           </div>
@@ -604,6 +649,17 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs opacity-75 mb-1">Username (optional, makes it easier for friends to find you)</label>
+              <input
+                type="text"
+                className="input w-full"
+                placeholder="@yourhandle"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
               />
             </div>
 
@@ -707,19 +763,21 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
             <h2 className="stats-section-title" style={{ marginBottom: 0 }}>
               {showcaseOption.heading}
             </h2>
-            <select
-              className="select lb-sort-select"
-              aria-label="Showcase mode"
-              value={activeShowcase}
-              disabled={savingShowcase}
-              onChange={(e) => void handleQuickShowcaseChange(e.target.value as ProfileShowcaseMode)}
-            >
-              {PROFILE_SHOWCASE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            {!readOnly && (
+              <select
+                className="select lb-sort-select"
+                aria-label="Showcase mode"
+                value={activeShowcase}
+                disabled={savingShowcase}
+                onChange={(e) => void handleQuickShowcaseChange(e.target.value as ProfileShowcaseMode)}
+              >
+                {PROFILE_SHOWCASE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           {showcaseItems.length === 0 ? (
             <p className="margin-note">
