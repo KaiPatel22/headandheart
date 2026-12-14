@@ -1738,11 +1738,6 @@ textarea:focus-visible {
   .mobile-bottom-nav button.active {
     color: var(--color-primary);
   }
-
-  .mobile-bottom-nav .mobile-log-btn {
-    color: var(--color-primary);
-    font-weight: 600;
-  }
 }
 
 /* Subtle scrollbar */

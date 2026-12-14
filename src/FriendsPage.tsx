@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
+import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import type { FriendRelation, FriendSummary, PublicProfileData } from "./types";
@@ -28,15 +29,36 @@ function AvatarCircle({ name, avatarUrl }: { name: string; avatarUrl?: string })
   );
 }
 
+const SEARCH_MIN_CHARS = 2;
+const SEARCH_DEBOUNCE_MS = 300;
+
+/** Returns `value` once it has stopped changing for `delayMs`. */
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(id);
+  }, [value, delayMs]);
+  return debounced;
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ConvexError && typeof err.data === "string") return err.data;
+  return fallback;
+}
+
 export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
   const [searchText, setSearchText] = useState("");
+  const debouncedSearch = useDebouncedValue(searchText.trim(), SEARCH_DEBOUNCE_MS);
+  const searchNeedle = debouncedSearch.replace(/^@+/, "");
+  const searchActive = searchNeedle.length >= SEARCH_MIN_CHARS;
   const [viewedUserId, setViewedUserId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const liveFriendsData = useQuery(api.users.getFriendsData, {});
   const liveSearchResults = useQuery(
     api.users.searchUsers,
-    searchText.trim().length > 0 ? { query: searchText.trim() } : "skip"
+    searchActive ? { query: debouncedSearch } : "skip"
   );
   const livePublicProfile = useQuery(
     api.users.getPublicProfile,
@@ -50,8 +72,11 @@ export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
   const friends: FriendSummary[] = liveFriendsData?.friends ?? [];
   const incomingRequests: FriendSummary[] = liveFriendsData?.incomingRequests ?? [];
   const outgoingRequests: FriendSummary[] = liveFriendsData?.outgoingRequests ?? [];
-  const searchResults: FriendSummary[] =
-    searchText.trim().length > 0 ? (liveSearchResults ?? []) : [];
+  const searchResults: FriendSummary[] = searchActive ? (liveSearchResults ?? []) : [];
+  const searchTyped = searchText.trim().replace(/^@+/, "");
+  const searchPending =
+    searchTyped.length >= SEARCH_MIN_CHARS &&
+    (searchText.trim() !== debouncedSearch || liveSearchResults === undefined);
 
   const handleSendRequest = async (targetUserId: string) => {
     setBusyId(targetUserId);
@@ -60,7 +85,7 @@ export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
       onToast("Friend request sent.");
     } catch (err) {
       console.error("Failed to send friend request:", err);
-      onToast("Could not send friend request.");
+      onToast(errorMessage(err, "Could not send friend request."));
     } finally {
       setBusyId(null);
     }
@@ -81,7 +106,7 @@ export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
       onToast(accept ? "Friend request accepted!" : "Request declined.");
     } catch (err) {
       console.error("Failed to respond to request:", err);
-      onToast("Could not update request.");
+      onToast(errorMessage(err, "Could not update request."));
     } finally {
       setBusyId(null);
     }
@@ -99,7 +124,7 @@ export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
       onToast(label);
     } catch (err) {
       console.error("Failed to remove friend:", err);
-      onToast("Could not remove friend.");
+      onToast(errorMessage(err, "Could not remove friend."));
     } finally {
       setBusyId(null);
     }
@@ -200,6 +225,16 @@ export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
         settings={profile.settings}
         friendCount={profile.friendCount}
         readOnly
+        locked={!profile.canViewFull}
+        lockedMessage={
+          profile.privacy === "private"
+            ? "This journal is private."
+            : profile.relation === "pending_outgoing"
+            ? "Friend request sent. Their journal will appear here once they accept."
+            : profile.relation === "pending_incoming"
+            ? "Accept their friend request to see their journal."
+            : "Add them as a friend to see their journal and ratings."
+        }
         backLabel="← Back to Friends"
         headerAction={renderProfileRelationAction(profile.relation)}
         onBack={() => setViewedUserId(null)}
@@ -224,15 +259,26 @@ export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
             type="text"
             className="input w-full"
             placeholder="Find people by name or @username…"
+            aria-describedby="friend-search-hint"
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
           />
         </div>
 
-        {searchText.trim().length > 0 && (
+        <p id="friend-search-hint" className="text-xs opacity-60 mt-1.5">
+          Only people who chose to be discoverable show up by name. Anyone can be found by their exact @username.
+        </p>
+
+        {searchTyped.length > 0 && searchTyped.length < SEARCH_MIN_CHARS && (
+          <p className="margin-note mt-3">Type at least {SEARCH_MIN_CHARS} characters to search.</p>
+        )}
+
+        {searchTyped.length >= SEARCH_MIN_CHARS && (
           <div className="mt-4 flex flex-col gap-2">
             <h2 className="text-sm font-semibold opacity-70">Search results</h2>
-            {searchResults.length === 0 ? (
+            {searchPending && searchResults.length === 0 ? (
+              <p className="margin-note">Searching…</p>
+            ) : searchResults.length === 0 ? (
               <p className="margin-note">No matching profiles found.</p>
             ) : (
               <div className="friends-list">
@@ -338,9 +384,7 @@ export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
                           <span className="text-xs opacity-60">@{req.username}</span>
                         )}
                       </div>
-                      <span className="text-xs opacity-65">
-                        {req.entryCount} {req.entryCount === 1 ? "entry" : "entries"} logged
-                      </span>
+                      <span className="text-xs opacity-65">Wants to be friends</span>
                     </div>
                   </button>
                   <div className="friend-row-actions">
@@ -442,9 +486,6 @@ export default function FriendsPage({ onBack, onToast }: FriendsPageProps) {
                       )}
                     </div>
                     {friend.bio && <p className="friend-bio-snippet">{friend.bio}</p>}
-                    <span className="text-xs opacity-60">
-                      {friend.entryCount} {friend.entryCount === 1 ? "entry" : "entries"} logged
-                    </span>
                   </div>
                 </button>
                 <div className="friend-row-actions">

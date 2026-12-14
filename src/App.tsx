@@ -540,12 +540,12 @@ export default function App() {
     isAuthenticated ? {} : "skip"
   ) as WorkspaceData | null | undefined;
 
-  const liveFriendsData = useQuery(
-    api.users.getFriendsData,
-    isAuthenticated ? {} : "skip"
+  // Only subscribe to the (cheap) friend count while the Profile view is open.
+  const liveFriendCount = useQuery(
+    api.users.getMyFriendCount,
+    isAuthenticated && view === "profile" ? {} : "skip"
   );
-
-  const myFriendCount = liveFriendsData?.friends.length ?? 0;
+  const myFriendCount = liveFriendCount ?? 0;
 
   const [colorTheme, setColorTheme, resetColorTheme] = useColorTheme(
     liveWorkspace?.settings.colorTheme
@@ -823,26 +823,11 @@ export default function App() {
             <span>Journal</span>
           </button>
           <button
-            className="mobile-log-btn"
-            onClick={handleOpenAdd}
-            disabled={isReadOnly}
-          >
-            {Icons.plus}
-            <span>Log</span>
-          </button>
-          <button
             className={view === "stats" ? "active" : ""}
             onClick={() => setView("stats")}
           >
             {Icons.chart}
             <span>Stats</span>
-          </button>
-          <button
-            className={view === "friends" ? "active" : ""}
-            onClick={() => setView("friends")}
-          >
-            {Icons.users}
-            <span>Friends</span>
           </button>
           <button
             className={view === "profile" ? "active" : ""}
@@ -1033,7 +1018,7 @@ function Header({
             {!readOnly && (
               <button
                 type="button"
-                className="btn btn-primary btn-sm hidden md:inline-flex"
+                className="btn btn-primary btn-sm"
                 onClick={onAddClick}
                 title="Log something new (n)"
               >

@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "convex/react";
+import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import {
   DEFAULT_PROFILE_VISIBILITY,
+  PROFILE_PRIVACY_OPTIONS,
   PROFILE_SHOWCASE_OPTIONS,
   computeJournalStats,
   friendlyType,
@@ -12,6 +14,7 @@ import {
   resizeAvatarFile,
   type MediaEntry,
   type MediaType,
+  type ProfilePrivacy,
   type ProfileShowcaseMode,
   type ProfileVisibility,
   type UserSettings,
@@ -34,6 +37,9 @@ interface ProfilePageProps {
   readOnly?: boolean;
   backLabel?: string;
   headerAction?: React.ReactNode;
+  /** Viewer may only see the minimal card (enforced server-side; this just renders the notice). */
+  locked?: boolean;
+  lockedMessage?: string;
 }
 
 type ActivitySort =
@@ -231,6 +237,8 @@ export default function ProfilePage({
   readOnly = false,
   backLabel = "← Back",
   headerAction,
+  locked = false,
+  lockedMessage,
 }: ProfilePageProps) {
   const generateUploadUrl = useMutation(api.users.generateUploadUrl);
   const updateUserProfile = useMutation(api.users.updateUserProfile);
@@ -252,6 +260,9 @@ export default function ProfilePage({
   const [bio, setBio] = useState(settings.bio ?? "");
   const [avatarPreview, setAvatarPreview] = useState<string | undefined>(settings.avatarUrl);
   const [pendingBlob, setPendingBlob] = useState<Blob | null>(null);
+  // Remembers the upload for the current pendingBlob so a failed save (e.g. a
+  // taken username) doesn't upload the same avatar again on retry.
+  const uploadedAvatarRef = useRef<{ blob: Blob; storageId: Id<"_storage"> } | null>(null);
   const [clearAvatar, setClearAvatar] = useState(false);
   const [visibility, setVisibility] = useState<ProfileVisibility>(initialVisibility);
   const [editShowcase, setEditShowcase] = useState<ProfileShowcaseMode>(savedShowcase);
@@ -262,6 +273,9 @@ export default function ProfilePage({
   const [savingShowcase, setSavingShowcase] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [privacy, setPrivacy] = useState<ProfilePrivacy>(settings.profilePrivacy ?? "friends");
+  const [discoverable, setDiscoverable] = useState(settings.discoverable ?? false);
+  const [shareNotes, setShareNotes] = useState(settings.shareNotes ?? false);
 
   const activeShowcase: ProfileShowcaseMode = isEditing
     ? editShowcase
@@ -379,11 +393,13 @@ export default function ProfilePage({
     setSaving(true);
     setError(null);
     try {
-      const cleanUsername =
-        username.trim().toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_.-]/g, "") || undefined;
+      // The server validates and normalises the handle (and reports why it was rejected).
+      const cleanUsername = username.trim().replace(/^@+/, "");
 
       let avatarStorageId: Id<"_storage"> | undefined;
-      if (pendingBlob) {
+      if (pendingBlob && uploadedAvatarRef.current?.blob === pendingBlob) {
+        avatarStorageId = uploadedAvatarRef.current.storageId;
+      } else if (pendingBlob) {
         const uploadUrl = await generateUploadUrl({});
         const res = await fetch(uploadUrl, {
           method: "POST",
@@ -393,16 +409,20 @@ export default function ProfilePage({
         if (!res.ok) throw new Error("Upload failed");
         const json = (await res.json()) as { storageId: Id<"_storage"> };
         avatarStorageId = json.storageId;
+        uploadedAvatarRef.current = { blob: pendingBlob, storageId: json.storageId };
       }
 
       await updateUserProfile({
         displayName: trimmedName,
-        username: cleanUsername ?? "",
+        username: cleanUsername,
         bio: bio.trim(),
         avatarStorageId,
         clearAvatar: clearAvatar && !avatarStorageId ? true : undefined,
         profileShowcase: editShowcase,
         profileVisibility: visibility,
+        profilePrivacy: privacy,
+        discoverable,
+        shareNotes,
       });
 
       setPendingBlob(null);
@@ -411,7 +431,11 @@ export default function ProfilePage({
       onToast("Profile updated.");
     } catch (err) {
       console.error("Failed to save profile:", err);
-      setError("Failed to save profile. Please try again.");
+      setError(
+        err instanceof ConvexError && typeof err.data === "string"
+          ? err.data
+          : "Failed to save profile. Please try again."
+      );
     } finally {
       setSaving(false);
     }
@@ -425,6 +449,9 @@ export default function ProfilePage({
     setPendingBlob(null);
     setClearAvatar(false);
     setVisibility(settings.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY);
+    setPrivacy(settings.profilePrivacy ?? "friends");
+    setDiscoverable(settings.discoverable ?? false);
+    setShareNotes(settings.shareNotes ?? false);
     setEditShowcase(settings.profileShowcase ?? "all");
     setError(null);
     setEditing(true);
@@ -736,6 +763,47 @@ export default function ProfilePage({
               </div>
             </div>
 
+            <div>
+              <label className="block text-xs opacity-75 mb-2">Privacy</label>
+              <div className="profile-toggle-grid">
+                <label className="profile-toggle-item">
+                  <span>Who can see my journal</span>
+                  <select
+                    className="select"
+                    aria-label="Who can see my journal"
+                    value={privacy}
+                    onChange={(e) => setPrivacy(e.target.value as ProfilePrivacy)}
+                  >
+                    {PROFILE_PRIVACY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="profile-toggle-item">
+                  <span>Let people find me by name</span>
+                  <input
+                    type="checkbox"
+                    checked={discoverable}
+                    onChange={(e) => setDiscoverable(e.target.checked)}
+                  />
+                </label>
+                <label className="profile-toggle-item">
+                  <span>Show my notes to viewers</span>
+                  <input
+                    type="checkbox"
+                    checked={shareNotes}
+                    onChange={(e) => setShareNotes(e.target.checked)}
+                  />
+                </label>
+              </div>
+              <p className="text-xs opacity-60 mt-1.5">
+                People who can't see your journal only see your name, @username, bio and photo.
+                Anyone can still find you by your exact @username.
+              </p>
+            </div>
+
             {error && <div className="error-banner">{error}</div>}
 
             <div className="flex justify-end gap-2">
@@ -757,7 +825,15 @@ export default function ProfilePage({
         )}
       </section>
 
-      {activeVisibility.showTopMovies && (
+      {locked && (
+        <section className="page-sheet almanac-section">
+          <p className="margin-note">
+            🔒 {lockedMessage ?? "This journal is only visible to friends."}
+          </p>
+        </section>
+      )}
+
+      {!locked && activeVisibility.showTopMovies && (
         <section className="page-sheet almanac-section">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h2 className="stats-section-title" style={{ marginBottom: 0 }}>
@@ -865,6 +941,7 @@ export default function ProfilePage({
       )}
 
       {/* Recent Activity at the bottom of the Profile page */}
+      {!locked && (
       <section className="page-sheet almanac-section">
         <div className="flex items-baseline justify-between gap-3 mb-4">
           <h2 className="stats-section-title" style={{ marginBottom: 0 }}>
@@ -920,6 +997,7 @@ export default function ProfilePage({
           </div>
         )}
       </section>
+      )}
 
       {selectedEntry && (
         <ProfileEntryModal

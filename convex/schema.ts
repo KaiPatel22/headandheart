@@ -10,6 +10,12 @@ const ratingSystemValidator = v.union(
     v.literal("none")
 );
 
+const profilePrivacyValidator = v.union(
+    v.literal("private"),
+    v.literal("friends"),
+    v.literal("public")
+);
+
 const colorThemeValidator = v.union(
     v.literal("rose"),
     v.literal("ocean"),
@@ -46,6 +52,12 @@ export default defineSchema({
         colorTheme: v.optional(colorThemeValidator),
         displayName: v.optional(v.string()),
         username: v.optional(v.string()),
+        // Privacy: who can open the full profile, whether the user appears in
+        // name search, and whether personal notes are shown to viewers.
+        // All optional; absent = most private defaults (friends / false / false).
+        profilePrivacy: v.optional(profilePrivacyValidator),
+        discoverable: v.optional(v.boolean()),
+        shareNotes: v.optional(v.boolean()),
         bio: v.optional(v.string()),
         avatarStorageId: v.optional(v.id("_storage")),
         profileShowcase: v.optional(profileShowcaseValidator),
@@ -59,7 +71,12 @@ export default defineSchema({
         ),
     })
         .index("by_user", ["userId"])
-        .index("by_username", ["username"]),
+        .index("by_username", ["username"])
+        .index("by_discoverable_username", ["discoverable", "username"])
+        .searchIndex("search_display_name", {
+            searchField: "displayName",
+            filterFields: ["discoverable"],
+        }),
 
     // Friend relationships (pending requests and accepted friendships)
     friendships: defineTable({
