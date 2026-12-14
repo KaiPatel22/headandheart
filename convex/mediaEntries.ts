@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { query, mutation } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { ratingSystemValidator } from "./users";
+import { ratingSystemValidator, DEFAULT_PROFILE_VISIBILITY } from "./users";
 
 // Media type validator
 const mediaTypeValidator = v.union(
@@ -53,6 +53,10 @@ export const getWorkspaceData = query({
             ctx.db.query("userSettings").withIndex("by_user", (q) => q.eq("userId", userId)).first(),
         ]);
 
+        const avatarUrl = settingsDoc?.avatarStorageId
+            ? (await ctx.storage.getUrl(settingsDoc.avatarStorageId)) ?? undefined
+            : undefined;
+
         return {
             userId,
             library,
@@ -60,6 +64,11 @@ export const getWorkspaceData = query({
             wishlist,
             settings: {
                 ratingSystem: settingsDoc?.ratingSystem ?? ("head_heart" as const),
+                colorTheme: settingsDoc?.colorTheme ?? "rose",
+                displayName: settingsDoc?.displayName,
+                bio: settingsDoc?.bio,
+                avatarUrl,
+                profileVisibility: settingsDoc?.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
             },
         };
     },
@@ -78,6 +87,7 @@ export const addMediaEntry = mutation({
         creator: v.optional(v.string()),
         notes: v.optional(v.string()),
         posterUrl: v.optional(v.string()),
+        isFavorite: v.optional(v.boolean()),
     },
     handler: async (ctx, args) => {
         const userId = await getAuthUserId(ctx);
@@ -99,6 +109,7 @@ export const addMediaEntry = mutation({
             creator: args.creator,
             notes: args.notes,
             posterUrl: args.posterUrl,
+            isFavorite: args.isFavorite === true ? true : undefined,
         });
 
         return id;
@@ -169,6 +180,7 @@ export const updateMediaEntry = mutation({
         creator: v.optional(v.string()),
         notes: v.optional(v.string()),
         posterUrl: v.optional(v.string()),
+        isFavorite: v.optional(v.boolean()),
     },
     handler: async (ctx, args) => {
         const userId = await getAuthUserId(ctx);
@@ -214,8 +226,27 @@ export const updateMediaEntry = mutation({
         if (args.creator !== undefined) updates.creator = args.creator || undefined;
         if (args.notes !== undefined) updates.notes = args.notes || undefined;
         if (args.posterUrl !== undefined) updates.posterUrl = args.posterUrl;
+        if (args.isFavorite !== undefined) updates.isFavorite = args.isFavorite ? true : undefined;
 
         await ctx.db.patch("mediaEntries", args.id, updates);
+    },
+});
+
+// Toggle favourite status for a library entry
+export const toggleFavorite = mutation({
+    args: {
+        id: v.id("mediaEntries"),
+        isFavorite: v.boolean(),
+    },
+    handler: async (ctx, args) => {
+        const userId = await getAuthUserId(ctx);
+        if (!userId) throw new Error("Not authenticated");
+        const entry = await ctx.db.get("mediaEntries", args.id);
+        if (!entry) throw new Error("Entry not found");
+        if (entry.userId !== userId) throw new Error("Not authorized");
+        await ctx.db.patch("mediaEntries", args.id, {
+            isFavorite: args.isFavorite ? true : undefined,
+        });
     },
 });
 
@@ -260,6 +291,7 @@ export const moveItemStatus = mutation({
         heartRating: v.optional(v.number()),
         rating: v.optional(v.number()),
         ratingSystem: v.optional(ratingSystemValidator),
+        isFavorite: v.optional(v.boolean()),
         progress: v.optional(v.number()),
         totalPages: v.optional(v.number()),
         totalEpisodes: v.optional(v.number()),
@@ -315,6 +347,7 @@ export const moveItemStatus = mutation({
                 heartRating: args.heartRating,
                 rating: args.rating,
                 ratingSystem: args.ratingSystem,
+                isFavorite: args.isFavorite === true ? true : undefined,
             });
         } else if (args.toStatus === "currently") {
             await ctx.db.insert("currentlyItems", {

@@ -16,10 +16,22 @@ const ratingSystemValidator = v.union(
 export default defineSchema({
     ...authTables,
 
-    // User preferences (rating system, etc.)
+    // User preferences (rating system, theme, profile)
     userSettings: defineTable({
         userId: v.id("users"),
         ratingSystem: ratingSystemValidator,
+        colorTheme: v.optional(v.string()),
+        displayName: v.optional(v.string()),
+        bio: v.optional(v.string()),
+        avatarStorageId: v.optional(v.id("_storage")),
+        profileVisibility: v.optional(
+            v.object({
+                showTopMovies: v.boolean(),
+                showJournalStats: v.boolean(),
+                showContributionGraph: v.boolean(),
+                showHeatmapAndScatter: v.boolean(),
+            })
+        ),
     }).index("by_user", ["userId"]),
 
     // Media entries for rating movies, books, TV shows, video games, board games
@@ -43,6 +55,7 @@ export default defineSchema({
         creator: v.optional(v.string()), // director, author, creator, etc.
         notes: v.optional(v.string()),
         posterUrl: v.optional(v.string()),
+        isFavorite: v.optional(v.boolean()),
     })
         .index("by_user", ["userId"])
         .index("by_user_and_type", ["userId", "type"]),

@@ -10,6 +10,20 @@ export const ratingSystemValidator = v.union(
   v.literal("none")
 );
 
+const profileVisibilityValidator = v.object({
+  showTopMovies: v.boolean(),
+  showJournalStats: v.boolean(),
+  showContributionGraph: v.boolean(),
+  showHeatmapAndScatter: v.boolean(),
+});
+
+export const DEFAULT_PROFILE_VISIBILITY = {
+  showTopMovies: true,
+  showJournalStats: true,
+  showContributionGraph: true,
+  showHeatmapAndScatter: true,
+};
+
 /** Returns the current authenticated user's ID, or null if not signed in. */
 export const getCurrentUserId = query({
   args: {},
@@ -19,26 +33,51 @@ export const getCurrentUserId = query({
   },
 });
 
+/** Generates a short-lived upload URL for profile pictures. */
+export const generateUploadUrl = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    return await ctx.storage.generateUploadUrl();
+  },
+});
+
 /** Returns the current user's settings (defaulting to head_heart if unset). */
 export const getUserSettings = query({
   args: {},
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return { ratingSystem: "head_heart" as const };
+    if (!userId) {
+      return {
+        ratingSystem: "head_heart" as const,
+        colorTheme: "rose",
+        profileVisibility: DEFAULT_PROFILE_VISIBILITY,
+      };
+    }
     const existing = await ctx.db
       .query("userSettings")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .first();
+    const avatarUrl = existing?.avatarStorageId
+      ? (await ctx.storage.getUrl(existing.avatarStorageId)) ?? undefined
+      : undefined;
     return {
       ratingSystem: existing?.ratingSystem ?? ("head_heart" as const),
+      colorTheme: existing?.colorTheme ?? "rose",
+      displayName: existing?.displayName,
+      bio: existing?.bio,
+      avatarUrl,
+      profileVisibility: existing?.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
     };
   },
 });
 
-/** Creates or updates the current user's rating system preference. */
+/** Creates or updates the current user's rating system and/or color theme preference. */
 export const updateUserSettings = mutation({
   args: {
-    ratingSystem: ratingSystemValidator,
+    ratingSystem: v.optional(ratingSystemValidator),
+    colorTheme: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -48,13 +87,66 @@ export const updateUserSettings = mutation({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .first();
     if (existing) {
+      const updates: Record<string, unknown> = {};
+      if (args.ratingSystem !== undefined) updates.ratingSystem = args.ratingSystem;
+      if (args.colorTheme !== undefined) updates.colorTheme = args.colorTheme;
+      await ctx.db.patch("userSettings", existing._id, updates);
+    } else {
+      await ctx.db.insert("userSettings", {
+        userId,
+        ratingSystem: args.ratingSystem ?? "head_heart",
+        colorTheme: args.colorTheme,
+      });
+    }
+  },
+});
+
+/** Updates the current user's profile info (name, bio, avatar, and section visibility). */
+export const updateUserProfile = mutation({
+  args: {
+    displayName: v.string(),
+    bio: v.optional(v.string()),
+    avatarStorageId: v.optional(v.id("_storage")),
+    clearAvatar: v.optional(v.boolean()),
+    profileVisibility: v.optional(profileVisibilityValidator),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    const trimmedName = args.displayName.trim();
+    if (!trimmedName) throw new Error("Display name is required");
+
+    const existing = await ctx.db
+      .query("userSettings")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first();
+
+    const trimmedBio = args.bio !== undefined ? args.bio.trim() || undefined : existing?.bio;
+
+    if (existing) {
+      if ((args.clearAvatar || args.avatarStorageId) && existing.avatarStorageId && existing.avatarStorageId !== args.avatarStorageId) {
+        try {
+          await ctx.storage.delete(existing.avatarStorageId);
+        } catch {
+          /* ignore missing storage object */
+        }
+      }
       await ctx.db.patch("userSettings", existing._id, {
-        ratingSystem: args.ratingSystem,
+        displayName: trimmedName,
+        bio: trimmedBio,
+        avatarStorageId: args.clearAvatar
+          ? undefined
+          : args.avatarStorageId ?? existing.avatarStorageId,
+        profileVisibility: args.profileVisibility ?? existing.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
       });
     } else {
       await ctx.db.insert("userSettings", {
         userId,
-        ratingSystem: args.ratingSystem,
+        ratingSystem: "head_heart",
+        displayName: trimmedName,
+        bio: trimmedBio,
+        avatarStorageId: args.clearAvatar ? undefined : args.avatarStorageId,
+        profileVisibility: args.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
       });
     }
   },
