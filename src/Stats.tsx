@@ -20,6 +20,31 @@ export default function StatsView({ entries, onBack }: StatsProps) {
     const stats = useMemo(() => computeJournalStats(entries), [entries]);
     const worldComparison = useWorldComparison(entries);
 
+    const scaleDistributions = useMemo(() => {
+        const starBuckets = Array.from({ length: 10 }, (_, idx) => ({
+            label: `${((idx + 1) * 0.5).toFixed(idx % 2 === 0 ? 1 : 0)}★`,
+            count: 0,
+        }));
+        const score10Buckets = Array.from({ length: 10 }, (_, idx) => ({
+            label: `${idx + 1}/10`,
+            count: 0,
+        }));
+        let starTotal = 0;
+        let score10Total = 0;
+        for (const e of entries) {
+            if (e.ratingSystem === "stars_5" && e.rating != null && e.rating > 0) {
+                const slot = Math.min(9, Math.max(0, Math.round(e.rating * 2) - 1));
+                starBuckets[slot].count++;
+                starTotal++;
+            } else if (e.ratingSystem === "score_10" && e.rating != null && e.rating >= 1) {
+                const slot = Math.min(9, Math.max(0, Math.round(e.rating) - 1));
+                score10Buckets[slot].count++;
+                score10Total++;
+            }
+        }
+        return { starBuckets, starTotal, score10Buckets, score10Total };
+    }, [entries]);
+
     return (
         <div className="flex flex-col gap-5 pb-12">
             <section className="page-sheet">
@@ -77,6 +102,27 @@ export default function StatsView({ entries, onBack }: StatsProps) {
                                 </div>
                             </Section>
                         </>
+                    )}
+
+                    {(scaleDistributions.starTotal > 0 || scaleDistributions.score10Total > 0) && (
+                        <Section title="Rating Distribution">
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                                {scaleDistributions.starTotal > 0 && (
+                                    <BucketDistribution
+                                        title={`5-Star Ratings (${scaleDistributions.starTotal})`}
+                                        buckets={scaleDistributions.starBuckets}
+                                        color="var(--color-primary)"
+                                    />
+                                )}
+                                {scaleDistributions.score10Total > 0 && (
+                                    <BucketDistribution
+                                        title={`Out of 10 (${scaleDistributions.score10Total})`}
+                                        buckets={scaleDistributions.score10Buckets}
+                                        color="var(--color-secondary)"
+                                    />
+                                )}
+                            </div>
+                        </Section>
                     )}
 
                     <Section title="By Type">
@@ -384,6 +430,32 @@ function RatingDistribution({ title, counts, color }: { title: string; counts: n
                         <div className="chart-bar-fill" style={{ width: `${(count / highest) * 100}%`, background: color }} />
                     </div>
                     <strong className="text-xs">{count}</strong>
+                </div>
+            ))}
+        </div>
+    );
+}
+
+function BucketDistribution({
+    title,
+    buckets,
+    color,
+}: {
+    title: string;
+    buckets: { label: string; count: number }[];
+    color: string;
+}) {
+    const highest = Math.max(...buckets.map((b) => b.count), 1);
+    return (
+        <div>
+            <h3 className="stats-section-title">{title}</h3>
+            {buckets.map((bucket) => (
+                <div className="chart-bar-row" key={bucket.label}>
+                    <span className="text-xs">{bucket.label}</span>
+                    <div className="chart-bar-track">
+                        <div className="chart-bar-fill" style={{ width: `${(bucket.count / highest) * 100}%`, background: color }} />
+                    </div>
+                    <strong className="text-xs">{bucket.count}</strong>
                 </div>
             ))}
         </div>

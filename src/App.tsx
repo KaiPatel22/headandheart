@@ -36,6 +36,15 @@ import {
   type UnifiedMedia,
   type WorkspaceData,
 } from "./types";
+import {
+  normalizeTitleKey,
+  parseCsvImport,
+  parseImportFile,
+  summarizeRows,
+  type GenericImportOptions,
+  type ImportedRow,
+  type ParseResult,
+} from "./importers";
 
 const StatsView = lazy(() => import("./Stats"));
 const ProfilePage = lazy(() => import("./ProfilePage"));
@@ -1120,7 +1129,7 @@ function Header({
                         onClick={() => { onOpenImport(); setMenuOpen(false); }}
                       >
                         {Icons.upload}
-                        <span>Import CSV</span>
+                        <span>Import journal</span>
                       </button>
                       <button
                         type="button"
@@ -3426,8 +3435,8 @@ function SettingsModal({
 
           <div className="settings-row">
             <div>
-              <div className="text-sm font-semibold">Data backup</div>
-              <div className="text-xs opacity-60">Import or export your journal as CSV</div>
+              <div className="text-sm font-semibold">Import &amp; backup</div>
+              <div className="text-xs opacity-60">Letterboxd, Goodreads, StoryGraph, IMDb, BGG, or CSV</div>
             </div>
             <div className="flex gap-2">
               <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenImport}>
@@ -3489,176 +3498,26 @@ function RatingGrid({
   );
 }
 
-type ImportedRow =
-  | {
-      status: "library";
-      title: string;
-      type: MediaType;
-      date: number;
-      wishlistedAt?: number;
-      startedAt?: number;
-      creator?: string;
-      notes?: string;
-      posterUrl?: string;
-      headRating?: number;
-      heartRating?: number;
-      rating?: number;
-      ratingSystem?: RatingSystem;
-      isFavorite?: boolean;
-    }
-  | { status: "wishlist"; title: string; type: MediaType; date: number; startedAt?: number; creator?: string; notes?: string; posterUrl?: string }
-  | {
-      status: "currently";
-      title: string;
-      type: MediaType;
-      date: number;
-      wishlistedAt?: number;
-      creator?: string;
-      notes?: string;
-      posterUrl?: string;
-      progress: number;
-      totalPages?: number;
-      totalEpisodes?: number;
-      currentSeason?: number;
-      currentEpisode?: number;
-    };
-
-const csvHeaders = [
-  "status",
-  "title",
-  "type",
-  "headRating",
-  "heartRating",
-  "date",
-  "notes",
-  "posterUrl",
-  "progress",
-  "totalPages",
-  "totalEpisodes",
-  "currentSeason",
-  "currentEpisode",
-  "rating",
-  "ratingSystem",
-  "creator",
-  "wishlistedAt",
-  "startedAt",
-  "isFavorite",
-] as const;
-const requiredCsvHeaders = csvHeaders.slice(0, 11);
-
-function parseCsvRecords(text: string): string[][] {
-  const records: string[][] = [];
-  let record: string[] = [];
-  let field = "";
-  let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (char === '"') {
-      if (quoted && text[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else {
-        quoted = !quoted;
-      }
-    } else if (char === "," && !quoted) {
-      record.push(field);
-      field = "";
-    } else if ((char === "\n" || char === "\r") && !quoted) {
-      if (char === "\r" && text[i + 1] === "\n") i++;
-      record.push(field);
-      field = "";
-      if (record.some((value) => value.trim())) records.push(record);
-      record = [];
-    } else {
-      field += char;
-    }
-  }
-  record.push(field);
-  if (record.some((value) => value.trim())) records.push(record);
-  return records;
+interface BackfillTarget {
+  id: string;
+  status: "library" | "currently" | "wishlist";
+  title: string;
+  type: MediaType;
+  needsPoster: boolean;
+  needsCreator: boolean;
 }
 
-function parseCanonicalCsv(text: string): ImportedRow[] {
-  const records = parseCsvRecords(text);
-  const header = records.shift()?.map((value) => value.trim());
-  if (!header || !requiredCsvHeaders.every((key) => header.includes(key))) {
-    throw new Error("Use a Head & Heart export CSV with the canonical header.");
-  }
-  const cell = (row: string[], name: (typeof csvHeaders)[number]) => {
-    const idx = header.indexOf(name);
-    return idx >= 0 ? row[idx]?.trim() ?? "" : "";
-  };
-  return records.flatMap((row): ImportedRow[] => {
-    const status = cell(row, "status");
-    const title = cell(row, "title");
-    const type = cell(row, "type") as MediaType;
-    const date = new Date(cell(row, "date")).getTime();
-    if (!title || !["library", "wishlist", "currently"].includes(status) || !MEDIA_TYPES.some((item) => item.value === type)) {
-      return [];
-    }
-    const parseOptDate = (name: "wishlistedAt" | "startedAt") => {
-      const raw = cell(row, name);
-      if (!raw) return undefined;
-      const t = new Date(raw).getTime();
-      return Number.isFinite(t) ? t : undefined;
-    };
-    const common = {
-      title,
-      type,
-      date: Number.isFinite(date) ? date : Date.now(),
-      creator: cell(row, "creator") || undefined,
-      notes: cell(row, "notes") || undefined,
-      posterUrl: cell(row, "posterUrl") || undefined,
-    };
-    if (status === "library") {
-      const hrRaw = cell(row, "headRating");
-      const htrRaw = cell(row, "heartRating");
-      const rRaw = cell(row, "rating");
-      const rsRaw = cell(row, "ratingSystem") as RatingSystem | "";
-      const headRating = hrRaw ? Number(hrRaw) : undefined;
-      const heartRating = htrRaw ? Number(htrRaw) : undefined;
-      const rating = rRaw ? Number(rRaw) : undefined;
-      const ratingSystem =
-        rsRaw && ["head_heart", "stars_5", "score_10", "thumbs", "none"].includes(rsRaw)
-          ? rsRaw
-          : undefined;
-      const favRaw = cell(row, "isFavorite").toLowerCase();
-      const isFavorite = favRaw === "true" || favRaw === "1" ? true : undefined;
-      return [{
-        status,
-        ...common,
-        wishlistedAt: parseOptDate("wishlistedAt"),
-        startedAt: parseOptDate("startedAt"),
-        headRating,
-        heartRating,
-        rating,
-        ratingSystem,
-        isFavorite,
-      }];
-    }
-    if (status === "currently") {
-      const number = (name: "progress" | "totalPages" | "totalEpisodes" | "currentSeason" | "currentEpisode") => {
-        const raw = cell(row, name);
-        if (!raw) return undefined;
-        const value = Number(raw);
-        return Number.isFinite(value) ? value : undefined;
-      };
-      return [
-        {
-          status,
-          ...common,
-          wishlistedAt: parseOptDate("wishlistedAt"),
-          progress: number("progress") ?? 0,
-          totalPages: number("totalPages"),
-          totalEpisodes: number("totalEpisodes"),
-          currentSeason: number("currentSeason"),
-          currentEpisode: number("currentEpisode"),
-        },
-      ];
-    }
-    return [{ status: "wishlist", ...common, startedAt: parseOptDate("startedAt") }];
-  });
-}
+const IMPORT_CHUNK_SIZE = 75;
+
+const SUPPORTED_IMPORT_SOURCES = [
+  "Letterboxd (.zip / CSV)",
+  "Goodreads",
+  "StoryGraph",
+  "IMDb",
+  "BoardGameGeek",
+  "Head & Heart CSV",
+  "Any CSV",
+];
 
 function ImportModal({
   workspace,
@@ -3670,127 +3529,762 @@ function ImportModal({
   onToast: (msg: string) => void;
 }) {
   const importRows = useMutation(api.mediaImport.importMediaRows);
-  const [rows, setRows] = useState<ImportedRow[]>([]);
-  const [mode, setMode] = useState<"add" | "replace">("add");
+  const patchMetadata = useMutation(api.mediaImport.patchImportedMetadata);
+  const searchMedia = useAction(api.lookup.searchMedia);
+  const getMediaCreator = useAction(api.lookup.getMediaCreator);
+
+  const [parsed, setParsed] = useState<ParseResult | null>(null);
+  const [rawCsvText, setRawCsvText] = useState<string | null>(null);
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const [includeDnf, setIncludeDnf] = useState(false);
+  const [genericOptions, setGenericOptions] = useState<GenericImportOptions>({
+    defaultType: "movie",
+    defaultStatus: "library",
+  });
+
+  const [importMode, setImportMode] = useState<"skip" | "update" | "replace">("skip");
   const [confirmedReplace, setConfirmedReplace] = useState(false);
-  const [loading, setLoading] = useState(false);
+
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+
+  const [completedStats, setCompletedStats] = useState<{
+    imported: number;
+    updated: number;
+    skipped: number;
+  } | null>(null);
+  const [backfillQueue, setBackfillQueue] = useState<BackfillTarget[]>([]);
+  const [backfilling, setBackfilling] = useState(false);
+  const [backfillProgress, setBackfillProgress] = useState<{
+    done: number;
+    total: number;
+    enriched: number;
+    currentTitle?: string;
+  } | null>(null);
+  const cancelBackfillRef = useRef(false);
+  const mountedRef = useRef(true);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelBackfillRef.current = true;
+    };
+  }, []);
+
+  const isBusy = importing || backfilling;
+
+  const handleClose = useCallback(() => {
+    if (isBusy) return;
+    cancelBackfillRef.current = true;
+    onClose();
+  }, [isBusy, onClose]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !isBusy) handleClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [handleClose, isBusy]);
 
-  const existing = useMemo(() => {
+  const existingKeys = useMemo(() => {
     const set = new Set<string>();
     if (!workspace) return set;
-    workspace.library.forEach((i) => set.add(`library|${i.type}|${i.title.trim().toLocaleLowerCase()}`));
-    workspace.currently.forEach((i) => set.add(`currently|${i.type}|${i.title.trim().toLocaleLowerCase()}`));
-    workspace.wishlist.forEach((i) => set.add(`wishlist|${i.type}|${i.title.trim().toLocaleLowerCase()}`));
+    workspace.library.forEach((i) => set.add(`library|${i.type}|${normalizeTitleKey(i.title)}`));
+    workspace.currently.forEach((i) => set.add(`currently|${i.type}|${normalizeTitleKey(i.title)}`));
+    workspace.wishlist.forEach((i) => set.add(`wishlist|${i.type}|${normalizeTitleKey(i.title)}`));
     return set;
   }, [workspace]);
 
-  const rowsToImport =
-    mode === "replace"
-      ? rows
-      : rows.filter((row) => !existing.has(`${row.status}|${row.type}|${row.title.trim().toLocaleLowerCase()}`));
-
-  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = parseCanonicalCsv(typeof reader.result === "string" ? reader.result : "");
-        setRows(parsed);
-        setMessage(parsed.length ? null : "No valid rows found. Check the file values.");
-      } catch (error) {
-        setRows([]);
-        setMessage(error instanceof Error ? error.message : "Could not read that CSV.");
+  const existingMissingCovers = useMemo<BackfillTarget[]>(() => {
+    if (!workspace) return [];
+    const supportsCreator = (t: MediaType) => t === "movie" || t === "tvshow" || t === "book";
+    const list: BackfillTarget[] = [];
+    workspace.library.forEach((i) => {
+      const needsPoster = !i.posterUrl;
+      const needsCreator = supportsCreator(i.type) && !i.creator;
+      if (needsPoster || needsCreator) {
+        list.push({
+          id: i._id,
+          status: "library",
+          title: i.title,
+          type: i.type,
+          needsPoster,
+          needsCreator,
+        });
       }
-    };
-    reader.readAsText(file);
-  };
+    });
+    workspace.currently.forEach((i) => {
+      const needsPoster = !i.posterUrl;
+      const needsCreator = supportsCreator(i.type) && !i.creator;
+      if (needsPoster || needsCreator) {
+        list.push({
+          id: i._id,
+          status: "currently",
+          title: i.title,
+          type: i.type,
+          needsPoster,
+          needsCreator,
+        });
+      }
+    });
+    workspace.wishlist.forEach((i) => {
+      const needsPoster = !i.posterUrl;
+      const needsCreator = supportsCreator(i.type) && !i.creator;
+      if (needsPoster || needsCreator) {
+        list.push({
+          id: i._id,
+          status: "wishlist",
+          title: i.title,
+          type: i.type,
+          needsPoster,
+          needsCreator,
+        });
+      }
+    });
+    return list;
+  }, [workspace]);
 
-  const handleImport = async () => {
-    if (mode === "replace" && !confirmedReplace) return;
-    setLoading(true);
-    try {
-      const count = await importRows({ mode, rows: rowsToImport });
-      onToast(`Imported ${count} item${count === 1 ? "" : "s"}.`);
-      onClose();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Import failed.");
-    } finally {
-      setLoading(false);
+  const activeRows: ImportedRow[] = useMemo(() => {
+    if (!parsed) return [];
+    return includeDnf && parsed.dnfRows.length > 0
+      ? [...parsed.rows, ...parsed.dnfRows]
+      : parsed.rows;
+  }, [parsed, includeDnf]);
+
+  const summary = useMemo(() => summarizeRows(activeRows), [activeRows]);
+
+  const { dedupedRows, newRows, existingMatchCount, intraFileDupeCount } = useMemo(() => {
+    const seen = new Set<string>();
+    const deduped: ImportedRow[] = [];
+    const fresh: ImportedRow[] = [];
+    let existingMatches = 0;
+    let intraDupes = 0;
+
+    for (const row of activeRows) {
+      const k = `${row.status}|${row.type}|${normalizeTitleKey(row.title)}`;
+      if (seen.has(k)) {
+        intraDupes++;
+        continue;
+      }
+      seen.add(k);
+      deduped.push(row);
+      if (existingKeys.has(k)) {
+        existingMatches++;
+      } else {
+        fresh.push(row);
+      }
+    }
+    return {
+      dedupedRows: deduped,
+      newRows: fresh,
+      existingMatchCount: existingMatches,
+      intraFileDupeCount: intraDupes,
+    };
+  }, [activeRows, existingKeys]);
+
+  const rowsToSend = useMemo(() => {
+    if (importMode === "skip") return newRows;
+    return dedupedRows;
+  }, [importMode, newRows, dedupedRows]);
+
+  const processFile = useCallback(
+    async (file: File) => {
+      if (isBusy) return;
+      cancelBackfillRef.current = true;
+      setMessage(null);
+      setCompletedStats(null);
+      setBackfillQueue([]);
+      setBackfillProgress(null);
+      setIncludeDnf(false);
+      setFileName(file.name);
+      try {
+        const lower = file.name.toLowerCase();
+        const isZip =
+          lower.endsWith(".zip") ||
+          file.type === "application/zip" ||
+          file.type === "application/x-zip-compressed";
+        if (!isZip) {
+          const text = await file.text();
+          setRawCsvText(text);
+          const result = parseCsvImport(text, file.name, genericOptions);
+          setParsed(result);
+          if (result.rows.length === 0 && result.dnfRows.length === 0) {
+            setMessage("No valid rows found in that file.");
+          }
+        } else {
+          setRawCsvText(null);
+          const result = await parseImportFile(file, genericOptions);
+          setParsed(result);
+          if (result.rows.length === 0) {
+            setMessage("No valid items found inside that archive.");
+          }
+        }
+      } catch (error) {
+        setParsed(null);
+        setRawCsvText(null);
+        setMessage(error instanceof Error ? error.message : "Could not read that file.");
+      }
+    },
+    [genericOptions, isBusy]
+  );
+
+  const handleGenericOptionChange = (next: GenericImportOptions) => {
+    setGenericOptions(next);
+    if (rawCsvText && parsed?.source === "generic") {
+      try {
+        setParsed(parseCsvImport(rawCsvText, fileName ?? undefined, next));
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Could not re-parse CSV.");
+      }
     }
   };
 
+  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) void processFile(file);
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    if (isBusy) return;
+    const file = event.dataTransfer.files?.[0];
+    if (file) void processFile(file);
+  };
+
+  const handleImport = async () => {
+    if (importMode === "replace" && !confirmedReplace) return;
+    if (rowsToSend.length === 0) return;
+
+    setImporting(true);
+    setMessage(null);
+    setImportProgress({ done: 0, total: rowsToSend.length });
+
+    let totalImported = 0;
+    let totalUpdated = 0;
+    let totalSkipped =
+      importMode === "skip"
+        ? existingMatchCount + intraFileDupeCount
+        : intraFileDupeCount;
+    const collectedBackfill: BackfillTarget[] = [];
+
+    try {
+      for (let i = 0; i < rowsToSend.length; i += IMPORT_CHUNK_SIZE) {
+        const chunk = rowsToSend.slice(i, i + IMPORT_CHUNK_SIZE);
+        const isFirstChunk = i === 0;
+        const mode: "add" | "replace" =
+          importMode === "replace" && isFirstChunk ? "replace" : "add";
+        const duplicateStrategy: "skip" | "update" | "allow" =
+          importMode === "replace" ? "skip" : importMode;
+
+        const res = await importRows({
+          mode,
+          duplicateStrategy,
+          rows: chunk,
+        });
+
+        totalImported += res.imported;
+        totalUpdated += res.updated;
+        totalSkipped += res.skipped;
+        collectedBackfill.push(...res.backfillTargets);
+        setImportProgress({
+          done: Math.min(i + chunk.length, rowsToSend.length),
+          total: rowsToSend.length,
+        });
+      }
+
+      const parts: string[] = [];
+      if (totalImported > 0) parts.push(`${totalImported} added`);
+      if (totalUpdated > 0) parts.push(`${totalUpdated} updated`);
+      if (totalSkipped > 0) parts.push(`${totalSkipped} skipped`);
+      onToast(`Import complete: ${parts.join(", ") || "0 changes"}.`);
+
+      setCompletedStats({
+        imported: totalImported,
+        updated: totalUpdated,
+        skipped: totalSkipped,
+      });
+      setBackfillQueue(collectedBackfill);
+
+      if (collectedBackfill.length === 0) {
+        handleClose();
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Import failed.");
+    } finally {
+      setImporting(false);
+      setImportProgress(null);
+    }
+  };
+
+  const runBackfill = async (targets: BackfillTarget[]) => {
+    if (targets.length === 0) return;
+    cancelBackfillRef.current = false;
+    setBackfilling(true);
+    setMessage(null);
+    setBackfillProgress({ done: 0, total: targets.length, enriched: 0 });
+
+    let enriched = 0;
+    for (let i = 0; i < targets.length; i++) {
+      if (cancelBackfillRef.current) break;
+      const item = targets[i];
+      setBackfillProgress({
+        done: i,
+        total: targets.length,
+        enriched,
+        currentTitle: item.title,
+      });
+
+      try {
+        const results = await searchMedia({ query: item.title, type: item.type });
+        if (cancelBackfillRef.current) break;
+
+        if (results.length > 0) {
+          const targetKey = normalizeTitleKey(item.title);
+          const exactWithPoster = results.find(
+            (r) => normalizeTitleKey(r.title) === targetKey && Boolean(r.poster)
+          );
+          const exact = results.find((r) => normalizeTitleKey(r.title) === targetKey);
+          const firstWithPoster = results.find((r) => Boolean(r.poster));
+          const best = exactWithPoster ?? exact ?? firstWithPoster ?? results[0];
+
+          const posterUrl = item.needsPoster ? best.poster : undefined;
+          let creator = item.needsCreator ? best.creator : undefined;
+
+          if (
+            !creator &&
+            item.needsCreator &&
+            best.tmdbId &&
+            (item.type === "movie" || item.type === "tvshow")
+          ) {
+            try {
+              creator = (await getMediaCreator({ type: item.type, tmdbId: best.tmdbId })) ?? undefined;
+            } catch {
+              /* ignore creator lookup failure */
+            }
+          }
+
+          if ((posterUrl || creator) && !cancelBackfillRef.current) {
+            const targetArg =
+              item.status === "library"
+                ? { status: "library" as const, id: item.id as Id<"mediaEntries"> }
+                : item.status === "currently"
+                ? { status: "currently" as const, id: item.id as Id<"currentlyItems"> }
+                : { status: "wishlist" as const, id: item.id as Id<"wishlistItems"> };
+            const changed = await patchMetadata({
+              target: targetArg,
+              posterUrl,
+              creator,
+            });
+            if (changed) enriched++;
+          }
+        }
+      } catch {
+        /* skip failed lookup and continue */
+      }
+
+      setBackfillProgress({
+        done: i + 1,
+        total: targets.length,
+        enriched,
+        currentTitle: item.title,
+      });
+
+      if (i < targets.length - 1 && !cancelBackfillRef.current) {
+        await new Promise((r) => setTimeout(r, 180));
+      }
+    }
+
+    if (!mountedRef.current) return;
+    setBackfilling(false);
+    if (!cancelBackfillRef.current) {
+      onToast(`Fetched covers & details for ${enriched} item${enriched === 1 ? "" : "s"}.`);
+    } else if (enriched > 0) {
+      onToast(`Stopped early — saved covers & details for ${enriched} item${enriched === 1 ? "" : "s"}.`);
+    }
+  };
+
+  const resetImport = () => {
+    setParsed(null);
+    setRawCsvText(null);
+    setFileName(null);
+    setCompletedStats(null);
+    setBackfillQueue([]);
+    setBackfillProgress(null);
+    setMessage(null);
+    setIncludeDnf(false);
+    setConfirmedReplace(false);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={handleClose}>
       <div className="modal-content !max-w-xl" onClick={(event) => event.stopPropagation()}>
         <div className="modal-header">
-          <h2>Import CSV</h2>
-          <button type="button" className="icon-close-btn" onClick={onClose} aria-label="Close">
+          <h2>Import Journal</h2>
+          <button
+            type="button"
+            className="icon-close-btn"
+            onClick={handleClose}
+            disabled={isBusy}
+            aria-label="Close"
+          >
             {Icons.close}
           </button>
         </div>
+
         <div className="flex flex-col gap-3">
-          <label className="block">
-            <span className="block mb-1 opacity-70 text-xs">Head & Heart export CSV</span>
-            <input type="file" accept=".csv,text/csv" onChange={handleFileUpload} className="input w-full text-sm" />
-          </label>
-          {rows.length > 0 && (
+          {completedStats ? (
             <>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  className={`btn btn-sm ${mode === "add" ? "btn-primary" : "btn-ghost"}`}
-                  onClick={() => setMode("add")}
-                >
-                  Add new rows
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${mode === "replace" ? "btn-danger" : "btn-ghost"}`}
-                  onClick={() => setMode("replace")}
-                >
-                  Replace everything
-                </button>
+              <div className="import-summary-card">
+                <div className="text-sm font-semibold">Import complete</div>
+                <p className="text-xs opacity-75 mt-1">
+                  {completedStats.imported} added
+                  {completedStats.updated > 0 ? ` · ${completedStats.updated} updated` : ""}
+                  {completedStats.skipped > 0 ? ` · ${completedStats.skipped} skipped` : ""}
+                </p>
               </div>
-              <p className="text-xs opacity-70">
-                {rows.length} rows found.{" "}
-                {mode === "add"
-                  ? `${rows.length - rowsToImport.length} duplicates will be skipped.`
-                  : "This will erase Done, In Progress, and Wishlist before restoring."}
-              </p>
-              {mode === "replace" && (
-                <label className="flex gap-2 items-center text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={confirmedReplace}
-                    onChange={(event) => setConfirmedReplace(event.target.checked)}
-                  />
-                  I understand this erases all my existing media.
-                </label>
+
+              {backfillQueue.length > 0 && (
+                <div className="import-summary-card flex flex-col gap-2.5">
+                  <div>
+                    <div className="text-sm font-semibold">Fetch missing covers &amp; creators</div>
+                    <p className="text-xs opacity-70 mt-0.5">
+                      {backfillQueue.length} imported item{backfillQueue.length === 1 ? "" : "s"} don&apos;t have
+                      cover art or creators yet. We can look them up automatically from TMDB, OpenLibrary, and
+                      Wikipedia.
+                    </p>
+                  </div>
+
+                  {backfillProgress && (
+                    <div className="flex flex-col gap-1">
+                      <div className="progress-bar">
+                        <div
+                          className="progress-bar-fill"
+                          style={{
+                            width: `${Math.round((backfillProgress.done / Math.max(1, backfillProgress.total)) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                      <p className="text-xs opacity-70 truncate">
+                        {backfilling
+                          ? `Looking up ${backfillProgress.done + 1} / ${backfillProgress.total}: ${backfillProgress.currentTitle ?? ""}`
+                          : `Finished ${backfillProgress.done} / ${backfillProgress.total} · ${backfillProgress.enriched} enriched`}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-2">
+                    {!backfilling ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void runBackfill(backfillQueue)}
+                      >
+                        {backfillProgress ? "Retry cover fetch" : `Fetch covers (${backfillQueue.length})`}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => {
+                          cancelBackfillRef.current = true;
+                        }}
+                      >
+                        Stop
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={backfilling}
+                      onClick={handleClose}
+                    >
+                      Done
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={backfilling}
+                      onClick={resetImport}
+                    >
+                      Import another file
+                    </button>
+                  </div>
+                </div>
               )}
-              <button
-                type="button"
-                className={`btn btn-sm ${mode === "replace" ? "btn-danger" : "btn-primary"}`}
-                disabled={loading || rowsToImport.length === 0 || (mode === "replace" && !confirmedReplace)}
-                onClick={() => void handleImport()}
+            </>
+          ) : (
+            <>
+              <div
+                className={`import-dropzone ${dragging ? "is-dragging" : ""} ${isBusy ? "opacity-50 pointer-events-none" : ""}`}
+                onDragOver={(e) => {
+                  if (isBusy) return;
+                  e.preventDefault();
+                  setDragging(true);
+                }}
+                onDragLeave={() => setDragging(false)}
+                onDrop={handleDrop}
+                onClick={() => {
+                  if (!isBusy) fileInputRef.current?.click();
+                }}
+                role="button"
+                tabIndex={isBusy ? -1 : 0}
+                onKeyDown={(e) => {
+                  if (!isBusy && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
               >
-                {loading
-                  ? "Importing…"
-                  : mode === "replace"
-                  ? "Erase and import"
-                  : `Import ${rowsToImport.length} new rows`}
-              </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv,text/csv,.zip,application/zip,application/x-zip-compressed"
+                  onChange={handleFileUpload}
+                  className="hidden"
+                />
+                <div className="text-sm font-semibold">
+                  {fileName ? fileName : "Drop a CSV or Letterboxd .zip here, or click to browse"}
+                </div>
+                <div className="import-source-pills">
+                  {SUPPORTED_IMPORT_SOURCES.map((label) => (
+                    <span key={label} className="import-source-pill">
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {parsed && (
+                <>
+                  <div className="import-summary-card flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-semibold uppercase tracking-wide opacity-80">
+                        Detected: {parsed.sourceLabel}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm !py-0.5 !px-2 text-xs"
+                        onClick={resetImport}
+                      >
+                        Change file
+                      </button>
+                    </div>
+
+                    <div className="import-stats-row">
+                      <span><strong>{summary.library}</strong> Done</span>
+                      {summary.currently > 0 && <span><strong>{summary.currently}</strong> In Progress</span>}
+                      {summary.wishlist > 0 && <span><strong>{summary.wishlist}</strong> Wishlist</span>}
+                      {summary.rated > 0 && <span><strong>{summary.rated}</strong> Rated</span>}
+                      {summary.withNotes > 0 && <span><strong>{summary.withNotes}</strong> Notes</span>}
+                    </div>
+
+                    {parsed.warnings.map((w, idx) => (
+                      <p key={idx} className="text-xs opacity-75">
+                        • {w}
+                      </p>
+                    ))}
+                  </div>
+
+                  {parsed.source === "generic" && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="text-xs">
+                        <span className="block opacity-70 mb-1">Default media type</span>
+                        <select
+                          className="select w-full text-sm"
+                          value={genericOptions.defaultType}
+                          onChange={(e) =>
+                            handleGenericOptionChange({
+                              ...genericOptions,
+                              defaultType: e.target.value as MediaType,
+                            })
+                          }
+                        >
+                          {MEDIA_TYPES.map((t) => (
+                            <option key={t.value} value={t.value}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="text-xs">
+                        <span className="block opacity-70 mb-1">Default status</span>
+                        <select
+                          className="select w-full text-sm"
+                          value={genericOptions.defaultStatus}
+                          onChange={(e) =>
+                            handleGenericOptionChange({
+                              ...genericOptions,
+                              defaultStatus: e.target.value as GenericImportOptions["defaultStatus"],
+                            })
+                          }
+                        >
+                          <option value="library">Done</option>
+                          <option value="currently">In Progress</option>
+                          <option value="wishlist">Wishlist</option>
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  {parsed.dnfRows.length > 0 && (
+                    <label className="flex gap-2 items-center text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeDnf}
+                        onChange={(e) => setIncludeDnf(e.target.checked)}
+                      />
+                      Include {parsed.dnfRows.length} &ldquo;Did Not Finish&rdquo; book
+                      {parsed.dnfRows.length === 1 ? "" : "s"} in Wishlist (tagged [DNF])
+                    </label>
+                  )}
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${importMode === "skip" ? "btn-primary" : "btn-ghost"}`}
+                      onClick={() => setImportMode("skip")}
+                      disabled={importing}
+                    >
+                      Add new only
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${importMode === "update" ? "btn-primary" : "btn-ghost"}`}
+                      onClick={() => setImportMode("update")}
+                      disabled={importing}
+                    >
+                      Add &amp; update matches
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${importMode === "replace" ? "btn-danger" : "btn-ghost"}`}
+                      onClick={() => setImportMode("replace")}
+                      disabled={importing}
+                    >
+                      Replace everything
+                    </button>
+                  </div>
+
+                  <p className="text-xs opacity-70">
+                    {dedupedRows.length} unique item{dedupedRows.length === 1 ? "" : "s"} found
+                    {intraFileDupeCount > 0
+                      ? ` (${intraFileDupeCount} duplicate${intraFileDupeCount === 1 ? "" : "s"} in file collapsed)`
+                      : ""}
+                    .{" "}
+                    {importMode === "skip" &&
+                      `${existingMatchCount} existing item${existingMatchCount === 1 ? "" : "s"} will be skipped.`}
+                    {importMode === "update" &&
+                      `${newRows.length} new will be added and ${existingMatchCount} matching item${existingMatchCount === 1 ? "" : "s"} will be enriched with missing ratings, notes, or creators.`}
+                    {importMode === "replace" &&
+                      "This will erase Done, In Progress, and Wishlist before importing."}
+                  </p>
+
+                  {importMode === "replace" && (
+                    <label className="flex gap-2 items-center text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmedReplace}
+                        onChange={(event) => setConfirmedReplace(event.target.checked)}
+                      />
+                      I understand this erases all my existing media.
+                    </label>
+                  )}
+
+                  {importProgress && (
+                    <div className="flex flex-col gap-1">
+                      <div className="progress-bar">
+                        <div
+                          className="progress-bar-fill"
+                          style={{
+                            width: `${Math.round((importProgress.done / Math.max(1, importProgress.total)) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                      <p className="text-xs opacity-70">
+                        Importing {importProgress.done} / {importProgress.total}…
+                      </p>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${importMode === "replace" ? "btn-danger" : "btn-primary"}`}
+                    disabled={
+                      importing ||
+                      rowsToSend.length === 0 ||
+                      (importMode === "replace" && !confirmedReplace)
+                    }
+                    onClick={() => void handleImport()}
+                  >
+                    {importing
+                      ? "Importing…"
+                      : importMode === "replace"
+                      ? `Erase and import ${rowsToSend.length} items`
+                      : importMode === "update"
+                      ? `Import & update ${rowsToSend.length} items`
+                      : `Import ${rowsToSend.length} new item${rowsToSend.length === 1 ? "" : "s"}`}
+                  </button>
+                </>
+              )}
+
+              {!parsed && existingMissingCovers.length > 0 && (
+                <div className="import-summary-card flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs opacity-75">
+                      {existingMissingCovers.length} item{existingMissingCovers.length === 1 ? "" : "s"} in your
+                      journal {existingMissingCovers.length === 1 ? "is" : "are"} missing a cover or creator.
+                    </span>
+                    {!backfilling ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => void runBackfill(existingMissingCovers)}
+                      >
+                        Fetch missing covers
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => {
+                          cancelBackfillRef.current = true;
+                        }}
+                      >
+                        Stop
+                      </button>
+                    )}
+                  </div>
+                  {backfillProgress && (
+                    <div className="flex flex-col gap-1">
+                      <div className="progress-bar">
+                        <div
+                          className="progress-bar-fill"
+                          style={{
+                            width: `${Math.round((backfillProgress.done / Math.max(1, backfillProgress.total)) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                      <p className="text-xs opacity-70 truncate">
+                        {backfilling
+                          ? `Looking up ${backfillProgress.done + 1} / ${backfillProgress.total}: ${backfillProgress.currentTitle ?? ""}`
+                          : `Finished ${backfillProgress.done} / ${backfillProgress.total} · ${backfillProgress.enriched} enriched`}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
+
           {message && <p className="text-sm opacity-75">{message}</p>}
         </div>
       </div>
