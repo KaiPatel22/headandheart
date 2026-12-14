@@ -29,6 +29,22 @@ export const COLOR_THEMES: { id: ColorThemeId; label: string; swatch: string }[]
   { id: "mono", label: "Ink & Paper", swatch: "#d4ccc4" },
 ];
 
+export type ProfileShowcaseMode = "all" | "each" | MediaType;
+
+export const PROFILE_SHOWCASE_OPTIONS: {
+  value: ProfileShowcaseMode;
+  label: string;
+  heading: string;
+}[] = [
+  { value: "all", label: "Top 5 Overall", heading: "Top 5 Favourites" },
+  { value: "each", label: "Top 1 of Each Media", heading: "Top 1 of Each Media" },
+  { value: "movie", label: "Top 5 Movies", heading: "Top 5 Movies" },
+  { value: "book", label: "Top 5 Books", heading: "Top 5 Books" },
+  { value: "tvshow", label: "Top 5 TV Shows", heading: "Top 5 TV Shows" },
+  { value: "videogame", label: "Top 5 Video Games", heading: "Top 5 Video Games" },
+  { value: "boardgame", label: "Top 5 Board Games", heading: "Top 5 Board Games" },
+];
+
 export interface ProfileVisibility {
   showTopMovies: boolean;
   showJournalStats: boolean;
@@ -49,6 +65,7 @@ export interface UserSettings {
   displayName?: string;
   bio?: string;
   avatarUrl?: string;
+  profileShowcase?: ProfileShowcaseMode;
   profileVisibility?: ProfileVisibility;
 }
 

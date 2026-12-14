@@ -68,6 +68,7 @@ export const getWorkspaceData = query({
                 displayName: settingsDoc?.displayName,
                 bio: settingsDoc?.bio,
                 avatarUrl,
+                profileShowcase: settingsDoc?.profileShowcase ?? ("all" as const),
                 profileVisibility: settingsDoc?.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
             },
         };

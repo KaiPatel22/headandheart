@@ -4,6 +4,7 @@ import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import {
   DEFAULT_PROFILE_VISIBILITY,
+  PROFILE_SHOWCASE_OPTIONS,
   computeJournalStats,
   friendlyType,
   getNormalizedScore,
@@ -11,6 +12,7 @@ import {
   resizeAvatarFile,
   type MediaEntry,
   type MediaType,
+  type ProfileShowcaseMode,
   type ProfileVisibility,
   type UserSettings,
 } from "./types";
@@ -200,12 +202,28 @@ function ProfileEntryModal({
   );
 }
 
+const MEDIA_TYPE_ORDER: MediaType[] = [
+  "movie",
+  "book",
+  "tvshow",
+  "videogame",
+  "boardgame",
+];
+
+function sortFavorites(list: MediaEntry[]) {
+  return list
+    .map((entry) => ({ entry, score: getNormalizedScore(entry) }))
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.entry.dateWatched - a.entry.dateWatched);
+}
+
 export default function ProfilePage({ entries, settings, onBack, onToast }: ProfilePageProps) {
   const generateUploadUrl = useMutation(api.users.generateUploadUrl);
   const updateUserProfile = useMutation(api.users.updateUserProfile);
+  const updateUserSettings = useMutation(api.users.updateUserSettings);
 
   const initialVisibility: ProfileVisibility =
     settings.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY;
+  const savedShowcase: ProfileShowcaseMode = settings.profileShowcase ?? "all";
 
   const [editing, setEditing] = useState(false);
   const isEditing = editing || !settings.displayName;
@@ -220,17 +238,60 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
   const [pendingBlob, setPendingBlob] = useState<Blob | null>(null);
   const [clearAvatar, setClearAvatar] = useState(false);
   const [visibility, setVisibility] = useState<ProfileVisibility>(initialVisibility);
+  const [editShowcase, setEditShowcase] = useState<ProfileShowcaseMode>(savedShowcase);
+  const [optimisticShowcase, setOptimisticShowcase] = useState<{
+    mode: ProfileShowcaseMode;
+    from: ProfileShowcaseMode;
+  } | null>(null);
+  const [savingShowcase, setSavingShowcase] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const activeShowcase: ProfileShowcaseMode = isEditing
+    ? editShowcase
+    : optimisticShowcase && savedShowcase === optimisticShowcase.from
+    ? optimisticShowcase.mode
+    : savedShowcase;
 
   const stats = useMemo(() => computeJournalStats(entries), [entries]);
   const hhEntries = entries.filter(isHeadHeartEntry);
 
-  const topMovies = entries
-    .filter((entry) => entry.type === "movie" && entry.isFavorite === true)
-    .map((entry) => ({ entry, score: getNormalizedScore(entry) }))
-    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || b.entry.dateWatched - a.entry.dateWatched)
-    .slice(0, 5);
+  const showcaseItems = useMemo(() => {
+    const favs = entries.filter((entry) => entry.isFavorite === true);
+    if (activeShowcase === "all") {
+      return sortFavorites(favs).slice(0, 5);
+    }
+    if (activeShowcase === "each") {
+      return MEDIA_TYPE_ORDER.flatMap((type) => {
+        const best = sortFavorites(favs.filter((entry) => entry.type === type))[0];
+        return best ? [best] : [];
+      });
+    }
+    return sortFavorites(favs.filter((entry) => entry.type === activeShowcase)).slice(0, 5);
+  }, [entries, activeShowcase]);
+
+  const showcaseOption =
+    PROFILE_SHOWCASE_OPTIONS.find((opt) => opt.value === activeShowcase) ??
+    PROFILE_SHOWCASE_OPTIONS[0];
+
+  const handleQuickShowcaseChange = async (next: ProfileShowcaseMode) => {
+    if (next === activeShowcase || savingShowcase) return;
+    if (isEditing) {
+      setEditShowcase(next);
+      return;
+    }
+    setSavingShowcase(true);
+    setOptimisticShowcase({ mode: next, from: savedShowcase });
+    try {
+      await updateUserSettings({ profileShowcase: next });
+    } catch (err) {
+      setOptimisticShowcase(null);
+      console.error("Failed to update showcase mode:", err);
+      onToast("Could not update showcase preference.");
+    } finally {
+      setSavingShowcase(false);
+    }
+  };
 
   const recentActivity = useMemo(
     () => [...entries].sort((a, b) => b.dateWatched - a.dateWatched).slice(0, 5),
@@ -321,6 +382,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
         bio: bio.trim(),
         avatarStorageId,
         clearAvatar: clearAvatar && !avatarStorageId ? true : undefined,
+        profileShowcase: editShowcase,
         profileVisibility: visibility,
       });
 
@@ -343,6 +405,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
     setPendingBlob(null);
     setClearAvatar(false);
     setVisibility(settings.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY);
+    setEditShowcase(settings.profileShowcase ?? "all");
     setError(null);
     setEditing(true);
   };
@@ -556,10 +619,26 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
             </div>
 
             <div>
+              <label className="block text-xs opacity-75 mb-1">Top 5 showcase</label>
+              <select
+                className="select w-full"
+                aria-label="Top 5 showcase mode"
+                value={editShowcase}
+                onChange={(e) => setEditShowcase(e.target.value as ProfileShowcaseMode)}
+              >
+                {PROFILE_SHOWCASE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
               <label className="block text-xs opacity-75 mb-2">Show on profile</label>
               <div className="profile-toggle-grid">
                 <label className="profile-toggle-item">
-                  <span>Top 5 movies</span>
+                  <span>Top 5 showcase</span>
                   <input
                     type="checkbox"
                     checked={visibility.showTopMovies}
@@ -623,14 +702,36 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
       </section>
 
       {activeVisibility.showTopMovies && (
-        <Section title="Top 5 Movies">
-          {topMovies.length === 0 ? (
+        <section className="page-sheet almanac-section">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <h2 className="stats-section-title" style={{ marginBottom: 0 }}>
+              {showcaseOption.heading}
+            </h2>
+            <select
+              className="select lb-sort-select"
+              aria-label="Showcase mode"
+              value={activeShowcase}
+              disabled={savingShowcase}
+              onChange={(e) => void handleQuickShowcaseChange(e.target.value as ProfileShowcaseMode)}
+            >
+              {PROFILE_SHOWCASE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          {showcaseItems.length === 0 ? (
             <p className="margin-note">
-              No favourite movies yet. Mark movies as favourite in your journal to feature up to 5 here.
+              {activeShowcase === "all"
+                ? "No favourites yet. Mark entries as favourite in your journal to feature up to 5 here."
+                : activeShowcase === "each"
+                ? "No favourites yet. Mark entries as favourite in your journal to feature your #1 pick for each media type."
+                : `No favourite ${friendlyType(activeShowcase)} yet. Mark ${friendlyType(activeShowcase)} as favourite in your journal to feature up to 5 here.`}
             </p>
           ) : (
             <div className="top-movies-row">
-              {topMovies.map(({ entry, score }, index) => (
+              {showcaseItems.map(({ entry, score }, index) => (
                 <button
                   type="button"
                   className="top-movie-card lb-recent-btn"
@@ -643,10 +744,18 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
                       <img src={entry.posterUrl} alt={entry.title} className="top-movie-poster" />
                     ) : (
                       <div className="top-movie-poster-fallback" aria-hidden="true">
-                        <span>🎬</span>
+                        <span>{mediaFallbackEmoji(entry.type)}</span>
                       </div>
                     )}
-                    <span className="top-movie-rank">{index + 1}</span>
+                    {activeShowcase !== "each" && (
+                      <span className="top-movie-rank">{index + 1}</span>
+                    )}
+                    {(activeShowcase === "all" || activeShowcase === "each") && (
+                      <span className={`lb-type-badge type-${entry.type}`}>
+                        <span className="lb-type-dot" aria-hidden="true" />
+                        {mediaShortLabel(entry.type)}
+                      </span>
+                    )}
                   </div>
                   <p className="top-movie-title" title={entry.title}>
                     {entry.title}
@@ -658,7 +767,7 @@ export default function ProfilePage({ entries, settings, onBack, onToast }: Prof
               ))}
             </div>
           )}
-        </Section>
+        </section>
       )}
 
       {activeVisibility.showJournalStats && (

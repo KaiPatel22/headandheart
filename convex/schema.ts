@@ -23,6 +23,16 @@ const colorThemeValidator = v.union(
     v.literal("mono")
 );
 
+const profileShowcaseValidator = v.union(
+    v.literal("all"),
+    v.literal("each"),
+    v.literal("movie"),
+    v.literal("book"),
+    v.literal("tvshow"),
+    v.literal("videogame"),
+    v.literal("boardgame")
+);
+
 // The schema is normally optional, but Convex Auth
 // requires indexes defined on `authTables`.
 // The schema provides more precise TypeScript types.
@@ -37,6 +47,7 @@ export default defineSchema({
         displayName: v.optional(v.string()),
         bio: v.optional(v.string()),
         avatarStorageId: v.optional(v.id("_storage")),
+        profileShowcase: v.optional(profileShowcaseValidator),
         profileVisibility: v.optional(
             v.object({
                 showTopMovies: v.boolean(),

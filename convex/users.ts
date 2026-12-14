@@ -23,6 +23,16 @@ export const colorThemeValidator = v.union(
   v.literal("mono")
 );
 
+export const profileShowcaseValidator = v.union(
+  v.literal("all"),
+  v.literal("each"),
+  v.literal("movie"),
+  v.literal("book"),
+  v.literal("tvshow"),
+  v.literal("videogame"),
+  v.literal("boardgame")
+);
+
 const profileVisibilityValidator = v.object({
   showTopMovies: v.boolean(),
   showJournalStats: v.boolean(),
@@ -65,6 +75,7 @@ export const getUserSettings = query({
       return {
         ratingSystem: "head_heart" as const,
         colorTheme: "rose",
+        profileShowcase: "all" as const,
         profileVisibility: DEFAULT_PROFILE_VISIBILITY,
       };
     }
@@ -81,16 +92,18 @@ export const getUserSettings = query({
       displayName: existing?.displayName,
       bio: existing?.bio,
       avatarUrl,
+      profileShowcase: existing?.profileShowcase ?? ("all" as const),
       profileVisibility: existing?.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
     };
   },
 });
 
-/** Creates or updates the current user's rating system and/or color theme preference. */
+/** Creates or updates the current user's rating system, color theme, and/or showcase preference. */
 export const updateUserSettings = mutation({
   args: {
     ratingSystem: v.optional(ratingSystemValidator),
     colorTheme: v.optional(colorThemeValidator),
+    profileShowcase: v.optional(profileShowcaseValidator),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -103,27 +116,31 @@ export const updateUserSettings = mutation({
       const updates: {
         ratingSystem?: typeof args.ratingSystem;
         colorTheme?: typeof args.colorTheme;
+        profileShowcase?: typeof args.profileShowcase;
       } = {};
       if (args.ratingSystem !== undefined) updates.ratingSystem = args.ratingSystem;
       if (args.colorTheme !== undefined) updates.colorTheme = args.colorTheme;
+      if (args.profileShowcase !== undefined) updates.profileShowcase = args.profileShowcase;
       await ctx.db.patch("userSettings", existing._id, updates);
     } else {
       await ctx.db.insert("userSettings", {
         userId,
         ratingSystem: args.ratingSystem ?? "head_heart",
         colorTheme: args.colorTheme,
+        profileShowcase: args.profileShowcase,
       });
     }
   },
 });
 
-/** Updates the current user's profile info (name, bio, avatar, and section visibility). */
+/** Updates the current user's profile info (name, bio, avatar, showcase mode, and section visibility). */
 export const updateUserProfile = mutation({
   args: {
     displayName: v.string(),
     bio: v.optional(v.string()),
     avatarStorageId: v.optional(v.id("_storage")),
     clearAvatar: v.optional(v.boolean()),
+    profileShowcase: v.optional(profileShowcaseValidator),
     profileVisibility: v.optional(profileVisibilityValidator),
   },
   handler: async (ctx, args) => {
@@ -153,6 +170,7 @@ export const updateUserProfile = mutation({
         avatarStorageId: args.clearAvatar
           ? undefined
           : args.avatarStorageId ?? existing.avatarStorageId,
+        profileShowcase: args.profileShowcase ?? existing.profileShowcase ?? "all",
         profileVisibility: args.profileVisibility ?? existing.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
       });
     } else {
@@ -162,6 +180,7 @@ export const updateUserProfile = mutation({
         displayName: trimmedName,
         bio: trimmedBio,
         avatarStorageId: args.clearAvatar ? undefined : args.avatarStorageId,
+        profileShowcase: args.profileShowcase ?? "all",
         profileVisibility: args.profileVisibility ?? DEFAULT_PROFILE_VISIBILITY,
       });
     }
