@@ -3702,6 +3702,7 @@ function ImportModal({
       setBackfillQueue([]);
       setBackfillProgress(null);
       setIncludeDnf(false);
+      setConfirmedReplace(false);
       setFileName(file.name);
       try {
         const lower = file.name.toLowerCase();
@@ -3814,17 +3815,25 @@ function ImportModal({
       setBackfillQueue(collectedBackfill);
 
       if (collectedBackfill.length === 0) {
-        handleClose();
+        onClose();
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Import failed.");
+      const baseMsg = error instanceof Error ? error.message : "Import failed.";
+      const savedCount = totalImported + totalUpdated;
+      if (savedCount > 0) {
+        setMessage(
+          `${baseMsg} (${totalImported} added${totalUpdated > 0 ? `, ${totalUpdated} updated` : ""} before failure.)`
+        );
+      } else {
+        setMessage(baseMsg);
+      }
     } finally {
       setImporting(false);
       setImportProgress(null);
     }
   };
 
-  const runBackfill = async (targets: BackfillTarget[]) => {
+  const runBackfill = async (targets: BackfillTarget[], pruneQueue = false) => {
     if (targets.length === 0) return;
     cancelBackfillRef.current = false;
     setBackfilling(true);
@@ -3832,8 +3841,14 @@ function ImportModal({
     setBackfillProgress({ done: 0, total: targets.length, enriched: 0 });
 
     let enriched = 0;
+    const remaining: BackfillTarget[] = [];
+    let processedCount = 0;
+
     for (let i = 0; i < targets.length; i++) {
-      if (cancelBackfillRef.current) break;
+      if (cancelBackfillRef.current) {
+        remaining.push(...targets.slice(i));
+        break;
+      }
       const item = targets[i];
       setBackfillProgress({
         done: i,
@@ -3842,9 +3857,15 @@ function ImportModal({
         currentTitle: item.title,
       });
 
+      let stillNeedsPoster = item.needsPoster;
+      let stillNeedsCreator = item.needsCreator;
+
       try {
         const results = await searchMedia({ query: item.title, type: item.type });
-        if (cancelBackfillRef.current) break;
+        if (cancelBackfillRef.current) {
+          remaining.push(...targets.slice(i));
+          break;
+        }
 
         if (results.length > 0) {
           const targetKey = normalizeTitleKey(item.title);
@@ -3883,19 +3904,34 @@ function ImportModal({
               posterUrl,
               creator,
             });
-            if (changed) enriched++;
+            if (changed) {
+              enriched++;
+              if (posterUrl) stillNeedsPoster = false;
+              if (creator) stillNeedsCreator = false;
+            }
           }
         }
       } catch {
         /* skip failed lookup and continue */
       }
 
-      setBackfillProgress({
-        done: i + 1,
-        total: targets.length,
-        enriched,
-        currentTitle: item.title,
-      });
+      if (stillNeedsPoster || stillNeedsCreator) {
+        remaining.push({
+          ...item,
+          needsPoster: stillNeedsPoster,
+          needsCreator: stillNeedsCreator,
+        });
+      }
+      processedCount = i + 1;
+
+      if (mountedRef.current) {
+        setBackfillProgress({
+          done: processedCount,
+          total: targets.length,
+          enriched,
+          currentTitle: item.title,
+        });
+      }
 
       if (i < targets.length - 1 && !cancelBackfillRef.current) {
         await new Promise((r) => setTimeout(r, 180));
@@ -3903,6 +3939,9 @@ function ImportModal({
     }
 
     if (!mountedRef.current) return;
+    if (pruneQueue) {
+      setBackfillQueue(remaining);
+    }
     setBackfilling(false);
     if (!cancelBackfillRef.current) {
       onToast(`Fetched covers & details for ${enriched} item${enriched === 1 ? "" : "s"}.`);
@@ -3952,22 +3991,22 @@ function ImportModal({
                 </p>
               </div>
 
-              {backfillQueue.length > 0 && (
+              {(backfillQueue.length > 0 || backfilling || backfillProgress !== null) && (
                 <div className="import-summary-card flex flex-col gap-2.5">
                   <div>
                     <div className="text-sm font-semibold">Fetch missing covers &amp; creators</div>
                     <p className="text-xs opacity-70 mt-0.5">
-                      {backfillQueue.length} imported item{backfillQueue.length === 1 ? "" : "s"} don&apos;t have
-                      cover art or creators yet. We can look them up automatically from TMDB, OpenLibrary, and
-                      Wikipedia.
+                      {backfillQueue.length > 0
+                        ? `${backfillQueue.length} imported item${backfillQueue.length === 1 ? "" : "s"} ${backfillQueue.length === 1 ? "doesn't" : "don't"} have cover art or creators yet. We can look them up automatically from TMDB, OpenLibrary, and Wikipedia.`
+                        : "All imported items now have covers and creators."}
                     </p>
                   </div>
 
                   {backfillProgress && (
                     <div className="flex flex-col gap-1">
-                      <div className="progress-bar">
+                      <div className="import-progress-bar">
                         <div
-                          className="progress-bar-fill"
+                          className="progress-fill"
                           style={{
                             width: `${Math.round((backfillProgress.done / Math.max(1, backfillProgress.total)) * 100)}%`,
                           }}
@@ -3982,15 +4021,18 @@ function ImportModal({
                   )}
 
                   <div className="flex flex-wrap gap-2">
-                    {!backfilling ? (
+                    {!backfilling && backfillQueue.length > 0 && (
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        onClick={() => void runBackfill(backfillQueue)}
+                        onClick={() => void runBackfill(backfillQueue, true)}
                       >
-                        {backfillProgress ? "Retry cover fetch" : `Fetch covers (${backfillQueue.length})`}
+                        {backfillProgress
+                          ? `Retry remaining (${backfillQueue.length})`
+                          : `Fetch covers (${backfillQueue.length})`}
                       </button>
-                    ) : (
+                    )}
+                    {backfilling && (
                       <button
                         type="button"
                         className="btn btn-danger btn-sm"
@@ -4073,6 +4115,7 @@ function ImportModal({
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm !py-0.5 !px-2 text-xs"
+                        disabled={importing}
                         onClick={resetImport}
                       >
                         Change file
@@ -4100,6 +4143,7 @@ function ImportModal({
                         <span className="block opacity-70 mb-1">Default media type</span>
                         <select
                           className="select w-full text-sm"
+                          disabled={importing}
                           value={genericOptions.defaultType}
                           onChange={(e) =>
                             handleGenericOptionChange({
@@ -4119,6 +4163,7 @@ function ImportModal({
                         <span className="block opacity-70 mb-1">Default status</span>
                         <select
                           className="select w-full text-sm"
+                          disabled={importing}
                           value={genericOptions.defaultStatus}
                           onChange={(e) =>
                             handleGenericOptionChange({
@@ -4140,6 +4185,7 @@ function ImportModal({
                       <input
                         type="checkbox"
                         checked={includeDnf}
+                        disabled={importing}
                         onChange={(e) => setIncludeDnf(e.target.checked)}
                       />
                       Include {parsed.dnfRows.length} &ldquo;Did Not Finish&rdquo; book
@@ -4151,7 +4197,10 @@ function ImportModal({
                     <button
                       type="button"
                       className={`btn btn-sm ${importMode === "skip" ? "btn-primary" : "btn-ghost"}`}
-                      onClick={() => setImportMode("skip")}
+                      onClick={() => {
+                        setImportMode("skip");
+                        setConfirmedReplace(false);
+                      }}
                       disabled={importing}
                     >
                       Add new only
@@ -4159,7 +4208,10 @@ function ImportModal({
                     <button
                       type="button"
                       className={`btn btn-sm ${importMode === "update" ? "btn-primary" : "btn-ghost"}`}
-                      onClick={() => setImportMode("update")}
+                      onClick={() => {
+                        setImportMode("update");
+                        setConfirmedReplace(false);
+                      }}
                       disabled={importing}
                     >
                       Add &amp; update matches
@@ -4193,6 +4245,7 @@ function ImportModal({
                       <input
                         type="checkbox"
                         checked={confirmedReplace}
+                        disabled={importing}
                         onChange={(event) => setConfirmedReplace(event.target.checked)}
                       />
                       I understand this erases all my existing media.
@@ -4201,9 +4254,9 @@ function ImportModal({
 
                   {importProgress && (
                     <div className="flex flex-col gap-1">
-                      <div className="progress-bar">
+                      <div className="import-progress-bar">
                         <div
-                          className="progress-bar-fill"
+                          className="progress-fill"
                           style={{
                             width: `${Math.round((importProgress.done / Math.max(1, importProgress.total)) * 100)}%`,
                           }}
@@ -4236,14 +4289,15 @@ function ImportModal({
                 </>
               )}
 
-              {!parsed && existingMissingCovers.length > 0 && (
+              {!parsed && (existingMissingCovers.length > 0 || backfilling || backfillProgress !== null) && (
                 <div className="import-summary-card flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs opacity-75">
-                      {existingMissingCovers.length} item{existingMissingCovers.length === 1 ? "" : "s"} in your
-                      journal {existingMissingCovers.length === 1 ? "is" : "are"} missing a cover or creator.
+                      {existingMissingCovers.length > 0
+                        ? `${existingMissingCovers.length} item${existingMissingCovers.length === 1 ? "" : "s"} in your journal ${existingMissingCovers.length === 1 ? "is" : "are"} missing a cover or creator.`
+                        : "All items in your journal now have covers and creators."}
                     </span>
-                    {!backfilling ? (
+                    {!backfilling && existingMissingCovers.length > 0 && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -4251,7 +4305,8 @@ function ImportModal({
                       >
                         Fetch missing covers
                       </button>
-                    ) : (
+                    )}
+                    {backfilling && (
                       <button
                         type="button"
                         className="btn btn-danger btn-sm"
@@ -4265,9 +4320,9 @@ function ImportModal({
                   </div>
                   {backfillProgress && (
                     <div className="flex flex-col gap-1">
-                      <div className="progress-bar">
+                      <div className="import-progress-bar">
                         <div
-                          className="progress-bar-fill"
+                          className="progress-fill"
                           style={{
                             width: `${Math.round((backfillProgress.done / Math.max(1, backfillProgress.total)) * 100)}%`,
                           }}

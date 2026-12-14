@@ -1056,6 +1056,13 @@ function parseGenericTable(table: CsvTable, options: GenericImportOptions): Pars
     );
   }
 
+  const usesTenPointScale = table.rows.some((r) => {
+    const raw = table.col(r, "Rating", "Score", "Stars", "My Rating");
+    if (!raw) return false;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 5 && n <= 10;
+  });
+
   const rows: ImportedRow[] = [];
   for (const row of table.rows) {
     const title = table.col(row, "Title", "Name", "ObjectName");
@@ -1076,13 +1083,13 @@ function parseGenericTable(table: CsvTable, options: GenericImportOptions): Pars
     const ratingNum = ratingRaw ? Number(ratingRaw) : NaN;
     let rating: number | undefined;
     let ratingSystem: RatingSystem | undefined;
-    if (Number.isFinite(ratingNum) && ratingNum > 0) {
-      if (ratingNum <= 5) {
-        rating = roundHalfStar(ratingNum);
-        ratingSystem = "stars_5";
-      } else if (ratingNum <= 10) {
+    if (Number.isFinite(ratingNum) && ratingNum > 0 && ratingNum <= 10) {
+      if (usesTenPointScale) {
         rating = clampScore10(ratingNum);
         ratingSystem = "score_10";
+      } else if (ratingNum <= 5) {
+        rating = roundHalfStar(ratingNum);
+        ratingSystem = "stars_5";
       }
     }
 

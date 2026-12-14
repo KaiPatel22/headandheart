@@ -2976,3 +2976,11 @@ textarea:focus-visible {
   gap: 0.65rem 1rem;
   font-size: 0.82rem;
 }
+
+.import-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tape);
+  overflow: hidden;
+}
